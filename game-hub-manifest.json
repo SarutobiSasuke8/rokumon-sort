@@ -18,6 +18,7 @@
     "campaign": "Sum of best level scores. Each clear is stars × 500 plus a par bonus.",
     "endless": "Cumulative Night Pour run score. Higher is better."
   },
+  "media": { "cover": "/media/rokumon-sort/cover.webp", "hero": null, "logo": null, "screenshots": [] },
   "bridge": {
     "version": 1,
     "transport": "window.Hub when present, otherwise postMessage to the parent frame with targetOrigin set to the game's own origin. Nothing is sent when the game is not framed.",

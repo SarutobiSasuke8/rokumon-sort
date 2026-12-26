@@ -677,7 +677,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
 
   /** A Night Pour rack. Always solvable (reverse-pour construction), never
    * already solved, and always has at least one legal pour. */
-  function generateRack(stage, rng) {
+  function generateClassicRack(stage, rng) {
     var shape = stageShape(stage);
     var pick = null;
     var fallback = null;
@@ -703,6 +703,20 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
       colors: shape.colors,
       solution: pick.solution
     };
+  }
+
+  /** The experimental curve selects longer proven solutions from a bounded
+   * set of valid classic racks. The classic generator still runs exactly once
+   * for every stage up to 14 and whenever the experiment is off. */
+  function generateRack(stage, rng, ramp) {
+    var best = generateClassicRack(stage, rng);
+    if (!ramp || stage <= 14) return best;
+    var extra = Math.min(4, 1 + Math.floor((stage - 15) / 4));
+    for (var i = 0; i < extra; i++) {
+      var candidate = generateClassicRack(stage, rng);
+      if (candidate.parProven && (!best.parProven || candidate.par > best.par)) best = candidate;
+    }
+    return best;
   }
 
   function countColors(tubes) {
@@ -789,7 +803,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
   }
 
   /** Validates a stored in-progress rack. Returns a clean session or null. */
-  function sanitizeSession(raw, save) {
+  function sanitizeSession(raw, save, ramp) {
     if (!isPlainObject(raw) || raw.v !== 1) return null;
     var base;
     var out;
@@ -803,7 +817,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
       if (!isInt(raw.startedAt, 0, 1e15)) return null;
       out = { v: 1, kind: 'endless', stage: raw.stage, seed: raw.seed, score: raw.score, stageBase: raw.stageBase, startedAt: raw.startedAt };
       if (raw.tubes === null || raw.tubes === undefined) { out.tubes = null; return out; }
-      base = generateRack(raw.stage, mulberry32(endlessSeed(raw.seed, raw.stage))).tubes;
+      base = generateRack(raw.stage, mulberry32(endlessSeed(raw.seed, raw.stage)), ramp).tubes;
     } else {
       return null;
     }
@@ -925,6 +939,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
     } catch (e) { /* opaque origin (file://, sandbox) or detached frame */ }
   }
   function callHub(method, args, fallback) {
+    if (nightPourRamp) return; // Local comparison runs do not report hub scores or events.
     var h = hubObject();
     if (h) {
       if (typeof h[method] === 'function') {
@@ -1081,7 +1096,10 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
 
   /* ---------- state ---------- */
 
-  var save = Core.sanitizeSave(readJSON(Core.SAVE_KEY));
+  var nightPourRamp = new URLSearchParams(window.location.search).get('ramp') === '1';
+  var saveKey = Core.SAVE_KEY + (nightPourRamp ? '-ramp' : '');
+  var sessionKey = Core.SESSION_KEY + (nightPourRamp ? '-ramp' : '');
+  var save = Core.sanitizeSave(readJSON(saveKey));
   setMuted(!save.sound);
 
   var screen = 'menu';          // menu | select | play
@@ -1107,7 +1125,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
     liveFlip = !liveFlip;
     liveEl.textContent = msg + (liveFlip ? ' ' : '');
   }
-  function persist() { writeJSON(Core.SAVE_KEY, save); }
+  function persist() { writeJSON(saveKey, save); }
 
   function newLevel(o) {
     return {
@@ -1124,8 +1142,8 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
     if (!level || screen !== 'play') return;
     var undo = level.undo.slice(-Core.SAVED_UNDO);
     if (mode.kind === 'campaign') {
-      if (level.won) { removeKey(Core.SESSION_KEY); return; }
-      writeJSON(Core.SESSION_KEY, { v: 1, kind: 'campaign', id: mode.id, tubes: level.tubes, moves: level.moves, hints: level.hints, undo: undo });
+      if (level.won) { removeKey(sessionKey); return; }
+      writeJSON(sessionKey, { v: 1, kind: 'campaign', id: mode.id, tubes: level.tubes, moves: level.moves, hints: level.hints, undo: undo });
     } else {
       var base = { v: 1, kind: 'endless', seed: mode.seed, startedAt: mode.startedAt };
       if (level.won) {
@@ -1135,10 +1153,10 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
         base.stage = mode.stage; base.score = mode.score; base.stageBase = mode.stageBase;
         base.tubes = level.tubes; base.moves = level.moves; base.hints = level.hints; base.undo = undo;
       }
-      writeJSON(Core.SESSION_KEY, base);
+      writeJSON(sessionKey, base);
     }
   }
-  function clearSession() { removeKey(Core.SESSION_KEY); }
+  function clearSession() { removeKey(sessionKey); }
 
   /* ---------- rendering ---------- */
 
@@ -1457,7 +1475,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
     }
     if (mode.kind !== 'endless') return;
     stopTimers();
-    var rack = Core.generateRack(mode.stage, Core.mulberry32(Core.endlessSeed(mode.seed, mode.stage)));
+    var rack = Core.generateRack(mode.stage, Core.mulberry32(Core.endlessSeed(mode.seed, mode.stage)), nightPourRamp);
     var useResume = resume && resume.tubes;
     level = newLevel({
       name: 'Stage ' + mode.stage, subtitle: rack.colors + ' pigments', tubes: useResume ? resume.tubes : rack.tubes, initial: rack.tubes,
@@ -1851,7 +1869,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
 
   /* ---------- boot ---------- */
 
-  var resumed = Core.sanitizeSession(readJSON(Core.SESSION_KEY), save);
+  var resumed = Core.sanitizeSession(readJSON(sessionKey), save, nightPourRamp);
   if (!resumed) clearSession();
   hub.ready();
   if (resumed && resumed.kind === 'campaign') {

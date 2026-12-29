@@ -677,7 +677,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
 
   /** A Night Pour rack. Always solvable (reverse-pour construction), never
    * already solved, and always has at least one legal pour. */
-  function generateClassicRack(stage, rng) {
+  function generateClassicRack(stage, rng, constructiveOnly) {
     var shape = stageShape(stage);
     var pick = null;
     var fallback = null;
@@ -693,8 +693,8 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
       var res = solve(lvl.tubes, 80000);
       return { tubes: cloneTubes(lvl.tubes), par: lvl.par, parProven: true, reveal: lvl.reveal, colors: countColors(lvl.tubes), solution: res.moves || [] };
     }
-    var solved = solve(pick.tubes, shape.colors >= 7 ? 20000 : 40000);
-    var proven = solved.status === 'solved';
+    var solved = constructiveOnly ? null : solve(pick.tubes, shape.colors >= 7 ? 20000 : 40000);
+    var proven = !!solved && solved.status === 'solved';
     return {
       tubes: pick.tubes,
       par: proven ? solved.moves.length : pick.solution.length,
@@ -717,6 +717,50 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
       if (candidate.parProven && (!best.parProven || candidate.par > best.par)) best = candidate;
     }
     return best;
+  }
+
+  function utcDate(now) { return new Date(now).toISOString().slice(0, 10); }
+  function isDailyDate(date) {
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+    var stamp = Date.parse(date + 'T00:00:00Z');
+    return Number.isFinite(stamp) && utcDate(stamp) === date;
+  }
+
+  function replaySolution(tubes, moves) {
+    for (var move of moves) {
+      var legal = legalMoves(tubes).find(function (candidate) {
+        return candidate.from === move.from && candidate.to === move.to && candidate.amount === move.amount;
+      });
+      if (!legal) return false;
+      tubes = applyPour(tubes, legal);
+    }
+    return isSolved(tubes);
+  }
+
+  function generateDailyRack(date, prove) {
+    if (!isDailyDate(date)) throw new RangeError('Expected a UTC rack date');
+    var seed = 0x811c9dc5;
+    var text = 'rokumon-sort-daily-v1:' + date;
+    for (var i = 0; i < text.length; i++) seed = Math.imul(seed ^ text.charCodeAt(i), 0x01000193);
+    var rng = mulberry32(seed >>> 0);
+    var mondayIndex = (new Date(date + 'T00:00:00Z').getUTCDay() + 6) % 7;
+    var first, firstProven;
+    for (var attempt = 0; attempt < 5; attempt++) {
+      var rack = generateClassicRack(12, rng, true);
+      rack.reveal = mondayIndex < 3 ? 4 : 2;
+      rack.par = rack.solution.length;
+      rack.parProven = false;
+      if (!first) first = rack;
+      var result = prove({ capacity: CAPACITY, tubes: rack.tubes }, { maxStates: 24000 });
+      if (!result.solvable) continue;
+      if (result.minMoves !== result.moves.length || !replaySolution(rack.tubes, result.moves)) {
+        throw new Error('Daily solver returned an invalid solution');
+      }
+      rack = { ...rack, par: result.minMoves, parProven: true, solution: result.moves };
+      if (rack.par >= 8 && rack.par <= 16) return rack;
+      if (!firstProven) firstProven = rack;
+    }
+    return firstProven || first;
   }
 
   function countColors(tubes) {
@@ -834,6 +878,18 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
     return out;
   }
 
+  function sanitizeDailyProgress(raw, base) {
+    if (!isPlainObject(raw) || !isInt(raw.moves, 0, 99999) || !isInt(raw.hints, 0, 3) ||
+        !isValidRack(raw.tubes) || !sameContents(raw.tubes, base) ||
+        typeof raw.won !== 'boolean' || raw.won !== isSolved(raw.tubes)) return null;
+    var undo = [];
+    if (Array.isArray(raw.undo) && raw.undo.length <= SAVED_UNDO &&
+        raw.undo.every(function (tubes) { return isValidRack(tubes) && sameContents(tubes, base); })) {
+      undo = raw.undo.map(cloneTubes);
+    }
+    return { tubes: cloneTubes(raw.tubes), moves: raw.moves, hints: raw.hints, won: raw.won, undo: undo };
+  }
+
   function endlessSeed(seed, stage) { return (seed + stage * 997) >>> 0; }
 
   /* ---------- hub bridge contract ---------- */
@@ -876,11 +932,127 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
     mulberry32: mulberry32, unpourMoves: unpourMoves, generateRack: generateRack, stageShape: stageShape, endlessSeed: endlessSeed, countColors: countColors,
     starsFor: starsFor, levelScore: levelScore, stageScore: stageScore,
     defaultSave: defaultSave, sanitizeSave: sanitizeSave, sanitizeSession: sanitizeSession,
+    generateDailyRack: generateDailyRack, utcDate: utcDate, isDailyDate: isDailyDate,
+    replaySolution: replaySolution, sanitizeDailyProgress: sanitizeDailyProgress,
     totalScore: totalScore, totalStars: totalStars, isValidRack: isValidRack,
     bridgeEventData: bridgeEventData
   };
   root.RokumonSortCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<script id="rs-daily-solver" type="text/plain">
+/** Pure colour-sort solver. Operates only on function arguments. */
+
+function validateLevel(level) {
+  const errors = [];
+  if (level === null || typeof level !== 'object' || Array.isArray(level))
+    return { ok: false, errors: [{ type: 'not-object' }] };
+  const { capacity, tubes } = level;
+  if (!Number.isInteger(capacity) || capacity < 1) errors.push({ type: 'capacity' });
+  if (!Array.isArray(tubes)) return { ok: false, errors: [...errors, { type: 'tubes' }] };
+  const counts = Object.create(null);
+  tubes.forEach((t, i) => {
+    if (!Array.isArray(t)) { errors.push({ type: 'overfull', tube: i }); return; }
+    if (Number.isInteger(capacity) && t.length > capacity)
+      errors.push({ type: 'overfull', tube: i });
+    for (const c of t) counts[c] = (counts[c] || 0) + 1;
+  });
+  if (Number.isInteger(capacity) && capacity > 0)
+    for (const colour of Object.keys(counts))
+      if (counts[colour] % capacity)
+        errors.push({ type: 'colour-count', colour });
+  return { ok: errors.length === 0, errors };
+}
+
+function topRun(tube) {
+  const n = tube.length;
+  if (!n) return { colour: null, count: 0 };
+  const colour = tube[n - 1];
+  let count = 1;
+  while (count < n && tube[n - 1 - count] === colour) count++;
+  return { colour, count };
+}
+
+const uniform = (t) => t.length > 0 && t.every((c) => c === t[0]);
+const complete = (t, cap) => t.length === cap && uniform(t);
+const solved = (state, cap) => state.every((t) => !t.length || complete(t, cap));
+const canon = (state) => state.map((t) => t.join(',')).sort().join(';');
+
+function legalMoves(state, capacity) {
+  const moves = [];
+  const n = state.length;
+  for (let from = 0; from < n; from++) {
+    const src = state[from];
+    if (!src.length || complete(src, capacity)) continue;
+    const { colour, count } = topRun(src);
+    const whole = count === src.length;
+    for (let to = 0; to < n; to++) {
+      if (from === to) continue;
+      const dst = state[to];
+      const room = capacity - dst.length;
+      if (room < 1) continue;
+      if (dst.length && dst[dst.length - 1] !== colour) continue;
+      if (whole && dst.length === 0) continue;
+      moves.push({ from, to, amount: Math.min(count, room) });
+    }
+  }
+  return moves;
+}
+
+function pour(state, { from, to, amount }) {
+  const next = state.map((t) => t.slice());
+  next[to].push(...next[from].splice(next[from].length - amount, amount));
+  return next;
+}
+
+function solve(level, { maxStates = 200000 } = {}) {
+  const v = validateLevel(level);
+  if (!v.ok) return { solvable: false, reason: 'invalid', explored: 0 };
+  const { capacity, tubes } = level;
+  const start = tubes.map((t) => t.slice());
+  if (solved(start, capacity))
+    return { solvable: true, minMoves: 0, moves: [], explored: 1 };
+  const seen = new Set([canon(start)]);
+  const q = [{ state: start, moves: [] }];
+  let explored = 1;
+  for (let i = 0; i < q.length; i++) {
+    const { state, moves } = q[i];
+    for (const m of legalMoves(state, capacity)) {
+      const next = pour(state, m);
+      const k = canon(next);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      explored++;
+      const path = [...moves, m];
+      if (solved(next, capacity))
+        return { solvable: true, minMoves: path.length, moves: path, explored };
+      if (explored >= maxStates) return { solvable: false, reason: 'state-cap', explored };
+      q.push({ state: next, moves: path });
+    }
+  }
+  return { solvable: false, reason: 'exhausted', explored };
+}
+
+function rampReport(levels) {
+  const rows = levels.map((level, index) => {
+    const r = solve(level);
+    return {
+      index,
+      solvable: r.solvable,
+      minMoves: r.minMoves ?? null,
+      explored: r.explored,
+      reason: r.solvable ? 'ok' : r.reason,
+    };
+  });
+  const nonMonotonic = [];
+  let prev = null;
+  for (const row of rows) {
+    if (!row.solvable) continue;
+    if (prev !== null && prev.minMoves - row.minMoves > 2) nonMonotonic.push(row.index);
+    prev = row;
+  }
+  return { rows, nonMonotonic };
+}
 </script>
 <script id="rs-ui">
 /* Rokumon Sort UI: rendering, input, audio, saving and the hub bridge. */
@@ -1096,14 +1268,21 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
 
   /* ---------- state ---------- */
 
-  var nightPourRamp = new URLSearchParams(window.location.search).get('ramp') === '1';
+  var flags = new URLSearchParams(window.location.search);
+  var nightPourRamp = flags.get('ramp') === '1';
+  var dailyEnabled = flags.get('daily') === '1';
+  var DAILY_KEY = 'rokumon-sort-daily-v1';
   var saveKey = Core.SAVE_KEY + (nightPourRamp ? '-ramp' : '');
   var sessionKey = Core.SESSION_KEY + (nightPourRamp ? '-ramp' : '');
   var save = Core.sanitizeSave(readJSON(saveKey));
+  var daily = dailyEnabled ? readJSON(DAILY_KEY) : null;
+  if (!daily || daily.v !== 1 || typeof daily.active !== 'boolean' || !Core.isDailyDate(daily.date)) daily = null;
+  var dailyRack = null;
+  var preparingDaily = false;
   setMuted(!save.sound);
 
   var screen = 'menu';          // menu | select | play
-  var overlay = save.seenHelp ? null : 'help';  // null | help | pause
+  var overlay = save.seenHelp || dailyEnabled ? null : 'help';  // null | help | pause
   var helpFromPause = false;
   var mode = { kind: 'campaign', id: 1 };
   var level = null;
@@ -1141,6 +1320,11 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
   function saveSession() {
     if (!level || screen !== 'play') return;
     var undo = level.undo.slice(-Core.SAVED_UNDO);
+    if (mode.kind === 'daily') {
+      daily.progress = { tubes: level.tubes, moves: level.moves, hints: level.hints, undo: undo, won: level.won };
+      writeJSON(DAILY_KEY, daily);
+      return;
+    }
     if (mode.kind === 'campaign') {
       if (level.won) { removeKey(sessionKey); return; }
       writeJSON(sessionKey, { v: 1, kind: 'campaign', id: mode.id, tubes: level.tubes, moves: level.moves, hints: level.hints, undo: undo });
@@ -1169,6 +1353,8 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
       '<div class="rs-actions">' +
       '<button class="rs-btn primary" data-act="campaign" data-fk="campaign">Campaign</button>' +
       '<button class="rs-btn" data-act="endless" data-fk="endless">Night Pour</button>' +
+      (dailyEnabled ? '<button class="rs-btn" data-act="daily" data-fk="daily"' +
+        (preparingDaily ? ' disabled>Preparing Daily Rack…' : '>Daily Rack') + '</button>' : '') +
       '<button class="rs-btn ghost" data-act="help" data-fk="help">How to pour</button>' +
       soundButton('sound') +
       '</div>' +
@@ -1176,8 +1362,9 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
       '</div></section>';
   }
   function soundButton(fk) {
-    return '<button class="rs-btn ghost" data-act="sound" data-fk="' + fk + '" aria-pressed="' + (save.sound ? 'true' : 'false') + '">' +
-      (save.sound ? 'Sound on' : 'Sound off') + '</button>';
+    var sound = mode.kind === 'daily' ? daily.sound : save.sound;
+    return '<button class="rs-btn ghost" data-act="sound" data-fk="' + fk + '" aria-pressed="' + (sound ? 'true' : 'false') + '">' +
+      (sound ? 'Sound on' : 'Sound off') + '</button>';
   }
   function selectHtml() {
     var gates = Core.LEVELS.map(function (l) {
@@ -1197,7 +1384,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
     if (!level) return '';
     return '<section class="rs-screen"><div class="rs-play">' +
       '<div class="rs-playhead">' +
-      '<button class="rs-iconbtn" data-act="back" data-fk="back" aria-label="' + (mode.kind === 'endless' ? 'Pause run' : 'Back to gates') + '">' + ICONS.back + '</button>' +
+      '<button class="rs-iconbtn" data-act="back" data-fk="back" aria-label="' + (mode.kind === 'campaign' ? 'Back to gates' : 'Pause run') + '">' + ICONS.back + '</button>' +
       '<div class="rs-titles"><h2 class="rs-display">' + esc(level.name) + '</h2><p>' + esc(level.subtitle) + ' · par ' + level.par + '</p></div>' +
       '<div class="rs-moves"><b data-moves>' + level.moves + '</b><span>Moves</span></div></div>' +
       '<p class="rs-coach" data-coach></p>' +
@@ -1228,14 +1415,21 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
     return '<div class="rs-modal" role="dialog" aria-modal="true" aria-labelledby="rs-pause-title"><div class="rs-card">' +
       '<p class="rs-kicker">Held</p><h3 id="rs-pause-title" class="rs-display">Paused</h3><div class="rs-actions">' +
       '<button class="rs-btn primary" data-act="resume" data-fk="resume">Resume</button>' +
-      '<button class="rs-btn" data-act="restart" data-fk="p-restart">' + (endless ? 'Restart stage' : 'Restart gate') + '</button>' +
+      '<button class="rs-btn" data-act="restart" data-fk="p-restart">' + (mode.kind === 'daily' ? 'Restart rack' : endless ? 'Restart stage' : 'Restart gate') + '</button>' +
       '<button class="rs-btn ghost" data-act="help" data-fk="p-help">How to pour</button>' +
       soundButton('p-sound') +
-      '<button class="rs-btn ghost" data-act="quit" data-fk="quit">' + (endless ? 'End run' : 'Leave gate') + '</button>' +
+      '<button class="rs-btn ghost" data-act="quit" data-fk="quit">' + (mode.kind === 'daily' ? 'Back to title' : endless ? 'End run' : 'Leave gate') + '</button>' +
       '</div></div></div>';
   }
   function winHtml() {
     var r = level.result;
+    if (mode.kind === 'daily') {
+      return '<div class="rs-modal" role="dialog" aria-modal="true" aria-labelledby="rs-win-title"><div class="rs-card">' +
+        '<p class="rs-kicker">' + mode.date + ' UTC</p><h3 id="rs-win-title" class="rs-display">Daily Rack sealed</h3>' +
+        starsHtml(r.stars, true) + '<p>' + level.moves + ' moves · par ' + level.par + ' · best ' + daily.bestMoves + '</p>' +
+        '<div class="rs-actions"><button class="rs-btn primary" data-act="replay" data-fk="replay">Pour again</button>' +
+        '<button class="rs-btn ghost" data-act="quit" data-fk="quit">Back to title</button></div></div></div>';
+    }
     var endless = mode.kind === 'endless';
     var finale = !endless && mode.id === Core.LEVELS.length;
     var title = finale ? 'Sixth Gate' : endless ? 'Stage ' + mode.stage : level.name;
@@ -1303,7 +1497,8 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
     var board = boardEl();
     if (!board || !level) return;
     var width = board.clientWidth || 320;
-    var maxCols = Math.max(3, Math.floor((width + 8) / (52 + 8)));
+    var minVial = mode.kind === 'daily' ? 48 : 52;
+    var maxCols = Math.max(3, Math.floor((width + 8) / (minVial + 8)));
     var n = level.tubes.length;
     var rows = Math.ceil(n / maxCols);
     board.style.setProperty('--cols', String(Math.ceil(n / rows)));
@@ -1491,6 +1686,80 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
     afterMoveChecks();
   }
 
+  function prepareDailyRack(date) {
+    var solver = document.getElementById('rs-daily-solver').textContent;
+    var source = document.getElementById('rs-core').textContent + '\n' + solver +
+      '\nself.onmessage = event => self.postMessage(RokumonSortCore.generateDailyRack(event.data, solve));';
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+      var worker;
+      function stop() {
+        URL.revokeObjectURL(url);
+        if (worker) worker.terminate();
+      }
+      try {
+        worker = new Worker(url);
+        worker.onmessage = function (event) { stop(); resolve(event.data); };
+        worker.onerror = function (event) { stop(); reject(new Error(event.message)); };
+        worker.postMessage(date);
+      } catch (error) {
+        stop();
+        reject(error);
+      }
+    });
+  }
+
+  function openDailyRack(progress) {
+    stopTimers();
+    mode = { kind: 'daily', date: daily.date };
+    daily.active = true;
+    setMuted(!daily.sound);
+    level = newLevel({
+      name: 'Daily Rack', subtitle: daily.date + ' UTC', initial: dailyRack.tubes,
+      tubes: progress ? progress.tubes : Core.cloneTubes(dailyRack.tubes),
+      par: dailyRack.par, reveal: dailyRack.reveal, colors: dailyRack.colors,
+      moves: progress ? progress.moves : 0, hints: progress ? progress.hints : 3,
+      undo: progress ? progress.undo : [],
+    });
+    if (progress && progress.won) {
+      level.won = true;
+      level.result = { stars: Core.starsFor(level.moves, level.par) };
+      if (!daily.bestMoves || level.moves < daily.bestMoves) daily.bestMoves = level.moves;
+    }
+    screen = 'play';
+    overlay = null;
+    saveSession();
+    render('vial-0');
+    announce('Daily Rack for ' + daily.date + ' UTC. Par ' + level.par + '.');
+    afterMoveChecks();
+  }
+
+  async function startDaily(resuming) {
+    if (!dailyEnabled || preparingDaily) return;
+    var today = Core.utcDate(Date.now());
+    var date = daily && (resuming || daily.date === today || (daily.progress && !daily.progress.won))
+      ? daily.date : today;
+    preparingDaily = true;
+    overlay = null;
+    render();
+    try {
+      dailyRack = await prepareDailyRack(date);
+      if (!daily || daily.date !== date) {
+        daily = { v: 1, date: date, sound: save.sound, active: false, bestMoves: null, progress: null };
+      }
+      if (typeof daily.sound !== 'boolean') daily.sound = save.sound;
+      if (!Number.isInteger(daily.bestMoves) || daily.bestMoves <= 0 || daily.bestMoves > 99999) daily.bestMoves = null;
+      openDailyRack(Core.sanitizeDailyProgress(daily.progress, dailyRack.tubes));
+    } catch (error) {
+      render('daily');
+      announce('Daily Rack could not load. Try again.');
+      console.error(error);
+    } finally {
+      preparingDaily = false;
+      if (screen === 'menu') render('daily');
+    }
+  }
+
   /* ---------- play ---------- */
 
   function tapVial(i) {
@@ -1616,6 +1885,10 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
         hub.event('campaign-complete', { score: total, stars: Core.totalStars(save) });
         hub.gameOver(total);
       }
+    } else if (mode.kind === 'daily') {
+      if (daily.bestMoves === null || level.moves < daily.bestMoves) daily.bestMoves = level.moves;
+      level.result = { stars: stars };
+      saveSession();
     } else {
       var gain = Core.stageScore(mode.stage, level.moves, level.par, stars);
       mode.score = mode.stageBase + gain;
@@ -1647,8 +1920,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
 
   function restart() {
     if (!level || level.anim) return;
-    if (mode.kind === 'endless' && level.won) { replay(); return; }
-    if (level.won) { startCampaign(mode.id); return; }
+    if (level.won) { replay(); return; }
     level.tubes = Core.cloneTubes(level.initial);
     level.moves = 0;
     level.undo = [];
@@ -1674,7 +1946,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
     level.hint = { from: h.move.from, to: h.move.to };
     level.selected = null;
     level.cursor = h.move.from;
-    hub.event('hint-used', { mode: mode.kind, level: mode.kind === 'campaign' ? mode.id : mode.stage, hintsLeft: level.hints });
+    if (mode.kind !== 'daily') hub.event('hint-used', { mode: mode.kind, level: mode.kind === 'campaign' ? mode.id : mode.stage, hintsLeft: level.hints });
     sfx.select();
     saveSession();
     updateBoard(0);
@@ -1696,6 +1968,15 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
   }
 
   function toggleSound() {
+    if (mode.kind === 'daily') {
+      daily.sound = !daily.sound;
+      setMuted(!daily.sound);
+      if (daily.sound) { unlockAudio(); sfx.click(); }
+      writeJSON(DAILY_KEY, daily);
+      render();
+      announce(daily.sound ? 'Sound on.' : 'Sound off.');
+      return;
+    }
     save.sound = !save.sound;
     setMuted(!save.sound);
     persist();
@@ -1714,6 +1995,18 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
 
   function leave() {
     stopTimers();
+    if (mode.kind === 'daily') {
+      daily.active = false;
+      writeJSON(DAILY_KEY, daily);
+      mode = { kind: 'campaign', id: 1 };
+      setMuted(!save.sound);
+      screen = 'menu';
+      overlay = null;
+      level = null;
+      render('daily');
+      announce('Title screen.');
+      return;
+    }
     clearSession();
     if (mode.kind === 'endless') { endRun(); screen = 'menu'; }
     else screen = 'select';
@@ -1726,6 +2019,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
 
   function next() {
     if (!level || !level.won) return;
+    if (mode.kind === 'daily') return;
     if (mode.kind === 'campaign') {
       if (mode.id >= Core.LEVELS.length) { leave(); return; }
       startCampaign(mode.id + 1);
@@ -1736,7 +2030,8 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
     }
   }
   function replay() {
-    if (mode.kind === 'endless') {
+    if (mode.kind === 'daily') openDailyRack(null);
+    else if (mode.kind === 'endless') {
       mode.score = mode.stageBase;   // replaying a stage does not bank its score twice
       startEndless(false);
     } else startCampaign(mode.id);
@@ -1752,12 +2047,13 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
 
   function onClick(e) {
     var el = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
-    if (!el || el.disabled || !rootEl.contains(el)) return;
+    if (!el || el.disabled || preparingDaily || !rootEl.contains(el)) return;
     unlockAudio();
     var act = el.getAttribute('data-act');
     switch (act) {
       case 'campaign': sfx.click(); screen = 'select'; overlay = null; render('gate-' + save.unlocked); announce('Gate list.'); break;
       case 'endless': sfx.click(); startEndless(true); break;
+      case 'daily': sfx.click(); void startDaily(false); break;
       case 'help': helpFromPause = overlay === 'pause'; overlay = 'help'; render(); break;
       case 'close-help': closeHelp(); break;
       case 'sound': toggleSound(); break;
@@ -1769,7 +2065,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
       case 'hint': useHint(); break;
       case 'pause': openPause(); break;
       case 'resume': overlay = null; render(); break;
-      case 'back': if (mode.kind === 'endless') openPause(); else leave(); break;
+      case 'back': if (mode.kind !== 'campaign') openPause(); else leave(); break;
       case 'quit': leave(); break;
       case 'next': next(); break;
       case 'replay': replay(); break;
@@ -1778,7 +2074,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
   function closeHelp() {
     overlay = helpFromPause && screen === 'play' ? 'pause' : null;
     helpFromPause = false;
-    if (!save.seenHelp) { save.seenHelp = true; persist(); }
+    if (mode.kind !== 'daily' && !save.seenHelp) { save.seenHelp = true; persist(); }
     render();
   }
 
@@ -1795,7 +2091,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
   }
 
   function onKey(e) {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || preparingDaily) return;
     unlockAudio();
     var k = e.key;
     var onButton = !!(e.target && e.target.closest && e.target.closest('button'));
@@ -1850,7 +2146,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
     if (!actx) return;
     try {
       if (document.visibilityState === 'hidden') actx.suspend();
-      else if (save.sound) actx.resume();
+      else if (mode.kind === 'daily' ? daily.sound : save.sound) actx.resume();
     } catch (err) { /* ignore */ }
   });
 
@@ -1869,10 +2165,12 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
 
   /* ---------- boot ---------- */
 
-  var resumed = Core.sanitizeSession(readJSON(sessionKey), save, nightPourRamp);
-  if (!resumed) clearSession();
+  var resumed = !dailyEnabled && Core.sanitizeSession(readJSON(sessionKey), save, nightPourRamp);
+  if (!dailyEnabled && !resumed) clearSession();
   hub.ready();
-  if (resumed && resumed.kind === 'campaign') {
+  if (daily && daily.active) {
+    void startDaily(true);
+  } else if (resumed && resumed.kind === 'campaign') {
     startCampaign(resumed.id, resumed);
   } else if (resumed && resumed.kind === 'endless') {
     mode = { kind: 'endless', stage: resumed.stage, score: resumed.score, stageBase: resumed.stageBase, seed: resumed.seed, startedAt: resumed.startedAt, ended: false };

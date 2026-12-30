@@ -67,6 +67,12 @@ A run score is the sum of stage scores:
 
 "Pour again" on a cleared stage replays it without banking its score twice. The back arrow opens the pause card during a run; end the run from the pause card or the clear card. Your best run is kept on this device.
 
+## Daily Rack preview
+
+Open `index.html?daily=1` and select **Daily Rack**. The puzzle changes at midnight UTC. A rack already in progress keeps its original date, including after reload. All pigments show from Monday through Wednesday. From Thursday through Sunday, each vial shows its top two measures.
+
+The bundle generates racks offline in a worker. It tries up to five candidates for a proven par and otherwise uses a recorded winning solution. The preview keeps its own progress and best result on the device and sends no scores or events to the hub.
+
 ## What is saved
 
 Everything is in `localStorage` on this device. Nothing leaves it.

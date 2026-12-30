@@ -23,14 +23,14 @@ test('index.html loads nothing from anywhere', () => {
 });
 
 test('postMessage only targets the same origin', () => {
-  const calls = html.match(/postMessage\([^)]*\)/g) || [];
+  const calls = html.match(/window\.parent\.postMessage\([^)]*\)/g) || [];
   assert.ok(calls.length >= 1);
   for (const c of calls) assert.match(c, /window\.location\.origin/);
 });
 
-test('index.html has exactly the two expected inline scripts', () => {
+test('index.html has exactly the hub SDK loader, two page scripts and the inert offline worker source', () => {
   const scripts = html.match(/<script\b[^>]*>/g) || [];
-  assert.deepEqual(scripts, ['<script>', '<script id="rs-core">', '<script id="rs-ui">']);
+  assert.deepEqual(scripts, ['<script>', '<script id="rs-core">', '<script id="rs-daily-solver" type="text/plain">', '<script id="rs-ui">']);
 });
 
 test('manifest identity and event list match the game', () => {

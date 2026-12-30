@@ -2,7 +2,7 @@
 
 A self-contained colour-sorting puzzle for the Rokumon Games catalogue. Pour forge pigments between crystal vials until every vial is a single sealed colour.
 
-The game is one file: `index.html`. Open it in a browser and play. It has no build step, loads nothing from the network, and sends no analytics. Everything else in this repo (`package.json`, `test/`, `test-smoke/`, `.github/`) is dev-only tooling and is not needed to play.
+The game is one file: `index.html`. Open it in a browser and play. It has no build step and sends no analytics. Opened directly, it loads nothing from the network. Inside a frame, it loads the hub's same-origin /hub-bridge.js. Everything else in this repo (`package.json`, `test/`, `test-smoke/`, `.github/`) is dev-only tooling and is not needed to play.
 
 ## How to play
 
@@ -80,7 +80,7 @@ Both are validated on load. A missing, unreadable or tampered value (wrong types
 
 The game speaks hub bridge v1, the protocol in the hub's `public/hub-bridge.js` and `src/lib/bridge.ts`:
 
-- If the page has a `window.Hub` object, the game calls it.
+- Inside a frame, the game loads /hub-bridge.js asynchronously from its own origin. If the page has a `window.Hub` object, the game calls it.
 - Otherwise, when the game is inside a frame, it posts the same v1 messages to `window.parent` with `targetOrigin` set to the game's own origin, so nothing goes to another origin.
 - Opened directly, with no parent frame and no `window.Hub`, it sends nothing and plays normally. A failing bridge is caught and never stops the game.
 

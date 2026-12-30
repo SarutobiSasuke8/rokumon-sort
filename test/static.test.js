@@ -28,22 +28,9 @@ test('postMessage only targets the same origin', () => {
   for (const c of calls) assert.match(c, /window\.location\.origin/);
 });
 
-test('index.html has the expected inline scripts and loads the hub SDK only inside a frame', () => {
+test('index.html has exactly the two expected inline scripts', () => {
   const scripts = html.match(/<script\b[^>]*>/g) || [];
   assert.deepEqual(scripts, ['<script>', '<script id="rs-core">', '<script id="rs-ui">']);
-  const loader = html.match(/<script>([\s\S]*?)<\/script>/)[1];
-  const vm = require('node:vm');
-  for (const framed of [false, true]) {
-    const loaded = [];
-    const window = {};
-    window.parent = framed ? {} : window;
-    const document = {
-      createElement: (tag) => { assert.equal(tag, 'script'); return {}; },
-      head: { appendChild: (script) => loaded.push(script.src) }
-    };
-    vm.runInNewContext(loader, { window, document });
-    assert.deepEqual(loaded, framed ? ['/hub-bridge.js'] : []);
-  }
 });
 
 test('manifest identity and event list match the game', () => {

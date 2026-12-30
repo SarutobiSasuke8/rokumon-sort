@@ -2,7 +2,7 @@
 
 A self-contained colour-sorting puzzle for the Rokumon Games catalogue. Pour forge pigments between crystal vials until every vial is a single sealed colour.
 
-The game is one file: `index.html`. Open it in a browser and play. It has no build step, loads nothing from the network, and sends no analytics. Everything else in this repo (`package.json`, `test/`, `test-smoke/`, `.github/`) is dev-only tooling and is not needed to play.
+The game is one file: `index.html`. Open it in a browser and play. It has no build step and sends no analytics. Opened directly, it loads nothing from the network. Inside a frame, it loads the hub's same-origin /hub-bridge.js. Everything else in this repo (`package.json`, `test/`, `test-smoke/`, `.github/`) is dev-only tooling and is not needed to play.
 
 ## How to play
 
@@ -67,6 +67,14 @@ A run score is the sum of stage scores:
 
 "Pour again" on a cleared stage replays it without banking its score twice. The back arrow opens the pause card during a run; end the run from the pause card or the clear card. Your best run is kept on this device.
 
+## Daily Rack preview
+
+Open `index.html?daily=1` and select **Daily Rack**. The puzzle changes at midnight UTC. A rack already in progress keeps its original date, including after reload. All pigments show from Monday through Wednesday. From Thursday through Sunday, each vial shows its top two measures.
+
+The bundle generates racks offline in a worker. It tries up to five candidates for a proven par and otherwise uses a recorded winning solution. The preview keeps its own progress and best result on the device and sends no scores or events to the hub.
+
+Open `index.html?daily=1&streak=1` to enable the streak summary and keep a multi-day Daily Rack history. This is off by default. The device stores only the day, whether it was cleared, moves and par for the most recent 400 recorded days in `rokumon-sort:daily-history:v1`, keeping the best result for each day.
+
 ## What is saved
 
 Everything is in `localStorage` on this device. Nothing leaves it.
@@ -80,7 +88,7 @@ Both are validated on load. A missing, unreadable or tampered value (wrong types
 
 The game speaks hub bridge v1, the protocol in the hub's `public/hub-bridge.js` and `src/lib/bridge.ts`:
 
-- If the page has a `window.Hub` object, the game calls it.
+- Inside a frame, the game loads /hub-bridge.js asynchronously from its own origin. If the page has a `window.Hub` object, the game calls it.
 - Otherwise, when the game is inside a frame, it posts the same v1 messages to `window.parent` with `targetOrigin` set to the game's own origin, so nothing goes to another origin.
 - Opened directly, with no parent frame and no `window.Hub`, it sends nothing and plays normally. A failing bridge is caught and never stops the game.
 
@@ -133,3 +141,7 @@ GitHub Actions runs both on every pull request (`.github/workflows/checks.yml`).
 - Hidden measures hide again when covered. That is deliberate (it is a memory element) but it is not explained in the game beyond the rules card.
 - The solver runs on the main thread. Starting a Night Pour stage or asking for a hint can take up to about 150 ms on a slow device.
 - Art is CSS and inline SVG only, and audio is simple synthesised tones.
+
+## Cover art
+
+`media/cover.webp` is the catalogue cover (1586 × 992, title baked in). `media/cover.svg` is its editable source, drawn in code with no third-party art or fonts embedded. The manifest points at `/media/rokumon-sort/cover.webp`, so hub intake copies the file to `public/media/rokumon-sort/` in the hub repository. Not yet approved as final art.

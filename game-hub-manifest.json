@@ -10,7 +10,7 @@
   "visibility": "unlisted",
   "version": "1.1.0",
   "releasedAt": null,
-  "updatedAt": "2026-12-26",
+  "updatedAt": "2026-12-30",
   "delivery": {
     "mode": "embedded",
     "release": "1.1.0",
@@ -42,14 +42,19 @@
     "cover": null,
     "hero": null,
     "logo": null,
-    "screenshots": []
+    "screenshots": [
+      "/media/rokumon-sort/screenshot-01.webp",
+      "/media/rokumon-sort/screenshot-02.webp"
+    ]
   },
   "theme": {
-    "accent": "#DAAC66",
-    "background": "#121019"
+    "accent": "#E0A24A",
+    "background": "#100E0C"
   },
   "credits": {
-    "developer": "Rokumon Games"
+    "developer": "Rokumon Games",
+    "art": "CSS and inline SVG",
+    "audio": "Synthesised Web Audio effects"
   },
   "runtime": {
     "kind": "iframe",
@@ -87,7 +92,8 @@
           "par": "number",
           "levelScore": "number",
           "score": "number"
-        }
+        },
+        "confirmsPlay": true
       },
       {
         "name": "hint-used",
@@ -114,5 +120,14 @@
         }
       }
     ]
+  },
+  "source": {
+    "repo": "https://github.com/SarutobiSasuke8/rokumon-sort",
+    "localPath": "C:/Users/sarut/Documents/Games Development Hub/rokumon-sort",
+    "bundlePath": "C:/Users/sarut/Documents/Games Development Hub/rokumon-sort",
+    "bundleIncludes": [
+      "index.html"
+    ],
+    "buildCommand": null
   }
 }

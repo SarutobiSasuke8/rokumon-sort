@@ -396,6 +396,13 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
   .rs-stream { display: none; }
 }
 </style>
+<script>
+if (window.parent !== window) {
+  var hubSdk = document.createElement('script');
+  hubSdk.src = '/hub-bridge.js';
+  document.head.appendChild(hubSdk);
+}
+</script>
 </head>
 <body>
 <div id="app"><noscript><p style="padding:16px">Rokumon Sort needs JavaScript.</p></noscript></div>

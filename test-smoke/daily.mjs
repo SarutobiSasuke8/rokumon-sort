@@ -20,6 +20,16 @@ const afterMidnight = new Date('2026-12-30T00:00:00Z');
 const dailyUrl = origin + '/index.html?daily=1';
 const rack = core.generateDailyRack('2026-12-29', solve);
 
+const SDK_FIXTURE = '(function () {' +
+  'function send(m) { window.parent.postMessage(m, window.location.origin); }' +
+  'window.Hub = {' +
+  'ready: function () { send({ type: "hub:ready", version: 1 }); },' +
+  'score: function (score) { send({ type: "hub:score", score: score }); },' +
+  'gameOver: function (score, durationMs) { send({ type: "hub:gameover", score: score, durationMs: durationMs }); },' +
+  'event: function (name, data) { send({ type: "hub:event", version: 1, name: name, data: data }); }' +
+  '};' +
+  '})();';
+
 async function fixture(touch, blocked = false) {
   const size = touch ? { width: 320, height: 568 } : { width: 1280, height: 800 };
   const context = await browser.newContext({
@@ -37,6 +47,10 @@ async function fixture(touch, blocked = false) {
         '<style>body{margin:0}iframe{display:block;width:100vw;height:100dvh;border:0}</style>' +
         '<script>window.got=[];addEventListener("message",e=>{if(e.origin===location.origin)got.push(e.data)})</script>' +
         '<iframe title="Sort" src="/index.html?daily=1"></iframe>',
+    });
+    if (url.origin === origin && url.pathname === '/hub-bridge.js' && route.request().frame() !== page.mainFrame()) return route.fulfill({
+      contentType: 'application/javascript',
+      body: SDK_FIXTURE,
     });
     if (url.origin === origin && url.pathname === '/seed.html') return route.fulfill({ contentType: 'text/html', body: '<!doctype html>' });
     foreign.push(url.href);

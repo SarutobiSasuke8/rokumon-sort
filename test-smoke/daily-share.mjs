@@ -129,8 +129,15 @@ try {
     ok(await s.count() === 1, 'streak summary shown with &streak=1');
     ok(await page.locator('[data-daily-share]').count() === 0, 'share line stays hidden without &share=1');
     const text = (await s.innerText()).trim();
-    ok(text === 'Daily Rack streak: 1 (best 1) · 1 of 1 days cleared · ' + (rack.solution.length <= rack.par ? 1 : 0) + ' at par', 'streak text: ' + text);
-    ok(await allStorage(page) === baseline, 'streak flag writes nothing beyond what ?daily=1 writes');
+    ok(text === 'Daily Rack current streak: 1 · best streak 1 · days on par ' + (rack.solution.length <= rack.par ? 1 : 0) + ' · 1 of 1 days cleared', 'streak text: ' + text);
+    const withHistory = await page.evaluate(() => {
+      const data = Object.fromEntries(Object.entries(localStorage).sort());
+      const history = data['rokumon-sort:daily-history:v1'];
+      delete data['rokumon-sort:daily-history:v1'];
+      return { rest: JSON.stringify(Object.entries(data).sort()), history };
+    });
+    ok(withHistory.rest === baseline, 'streak flag changes no other saved data');
+    assert.deepEqual(JSON.parse(withHistory.history), { v: 1, days: [{ dayId: day, cleared: true, moves: rack.solution.length, par: rack.par }] });
     if (evidence) await page.screenshot({ path: join(evidence, 'phone-390-streak-on.png') });
     assert.deepEqual(errors, []);
     assert.deepEqual(foreign, []);

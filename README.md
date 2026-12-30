@@ -73,6 +73,8 @@ Open `index.html?daily=1` and select **Daily Rack**. The puzzle changes at midni
 
 The bundle generates racks offline in a worker. It tries up to five candidates for a proven par and otherwise uses a recorded winning solution. The preview keeps its own progress and best result on the device and sends no scores or events to the hub.
 
+Open `index.html?daily=1&streak=1` to enable the streak summary and keep a multi-day Daily Rack history. This is off by default. The device stores only the day, whether it was cleared, moves and par for the most recent 400 recorded days in `rokumon-sort:daily-history:v1`, keeping the best result for each day.
+
 ## What is saved
 
 Everything is in `localStorage` on this device. Nothing leaves it.

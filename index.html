@@ -1233,6 +1233,85 @@ function rampReport(levels) {
     });
   }
 
+  /* ---- Daily Rack history (tools/dailyHistory.mjs) ---- */
+  /* Daily Rack multi-day history. Local results only; no board or solution data. */
+  const DAILY_HISTORY_KEY = 'rokumon-sort:daily-history:v1';
+  const DAILY_HISTORY_LIMIT = 400;
+
+  function createDailyHistory(getStorage, getNow, enabled) {
+    function today() {
+      return new Date(getNow()).toISOString().slice(0, 10);
+    }
+    function validDay(value) {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+      const stamp = Date.parse(value + 'T00:00:00Z');
+      return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0, 10) === value;
+    }
+    function clean(entry, current) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+      if (!validDay(entry.dayId) || entry.dayId > current) return null;
+      if (typeof entry.cleared !== 'boolean') return null;
+      if (!Number.isInteger(entry.moves) || entry.moves < 0) return null;
+      if (entry.par !== null && (!Number.isInteger(entry.par) || entry.par < 1)) return null;
+      return { dayId: entry.dayId, cleared: entry.cleared, moves: entry.moves, par: entry.par };
+    }
+    function better(a, b) {
+      if (!a) return b;
+      if (a.cleared !== b.cleared) {
+        const chosen = b.cleared ? b : a;
+        const other = b.cleared ? a : b;
+        return { ...chosen, par: chosen.par === null ? other.par : chosen.par };
+      }
+      const chosen = b.moves < a.moves ? b : a;
+      const other = chosen === a ? b : a;
+      return { ...chosen, par: chosen.par === null ? other.par : chosen.par };
+    }
+    function normalise(entries, current) {
+      const days = new Map();
+      for (const raw of entries) {
+        const entry = clean(raw, current);
+        if (entry) days.set(entry.dayId, better(days.get(entry.dayId), entry));
+      }
+      return Array.from(days.values())
+        .sort((a, b) => a.dayId < b.dayId ? -1 : a.dayId > b.dayId ? 1 : 0)
+        .slice(-DAILY_HISTORY_LIMIT);
+    }
+    function load() {
+      const storage = getStorage();
+      const raw = storage.getItem(DAILY_HISTORY_KEY);
+      let entries = [];
+      try {
+        const data = JSON.parse(raw);
+        if (data && typeof data === 'object' && !Array.isArray(data) && data.v === 1 && Array.isArray(data.days)) {
+          entries = data.days;
+        }
+      } catch (e) { /* corrupt JSON: start fresh */ }
+      return { storage, raw, days: normalise(entries, today()) };
+    }
+    function read() {
+      if (!enabled) return [];
+      try { return load().days; } catch (e) { return []; }
+    }
+    function include(entries, entry) {
+      try { return normalise(entries.concat([entry]), today()); } catch (e) { return []; }
+    }
+    function record(entry) {
+      if (!enabled) return false;
+      try {
+        const current = today();
+        const next = clean(entry, current);
+        if (!next) return false;
+        // If storage cannot be read, leave it alone rather than overwriting it.
+        const loaded = load();
+        const serialised = JSON.stringify({ v: 1, days: normalise(loaded.days.concat([next]), current) });
+        if (serialised !== loaded.raw) loaded.storage.setItem(DAILY_HISTORY_KEY, serialised);
+        return true;
+      } catch (e) { return false; }
+    }
+    return { read, record, include };
+  }
+  /* ---- end Daily Rack history ---- */
+
   var GAME_ID = 'rokumon-sort';
   var GAME_VERSION = '1.1.0';
   var POUR_MS = 700;
@@ -1449,6 +1528,7 @@ function rampReport(levels) {
   var shareEnabled = dailyEnabled && flags.get('share') === '1';
   var streakEnabled = dailyEnabled && flags.get('streak') === '1';
   var DAILY_KEY = 'rokumon-sort-daily-v1';
+  var dailyHistory = streakEnabled ? createDailyHistory(function () { return window.localStorage; }, function () { return Date.now(); }, true) : null;
   var saveKey = Core.SAVE_KEY + (nightPourRamp ? '-ramp' : '');
   var sessionKey = Core.SESSION_KEY + (nightPourRamp ? '-ramp' : '');
   var save = Core.sanitizeSave(readJSON(saveKey));
@@ -1598,9 +1678,31 @@ function rampReport(levels) {
       '<button class="rs-btn ghost" data-act="quit" data-fk="quit">' + (mode.kind === 'daily' ? 'Back to title' : endless ? 'End run' : 'Leave gate') + '</button>' +
       '</div></div></div>';
   }
+  function currentDailyHistoryEntry() {
+    if (!daily || !Core.isDailyDate(daily.date)) return null;
+    // bestMoves survives a replay, so it still represents the day's clear.
+    var cleared = Number.isInteger(daily.bestMoves) && daily.bestMoves > 0;
+    if (!cleared && !(daily.progress && daily.progress.moves > 0)) return null;
+    var par = mode.kind === 'daily' && level && mode.date === daily.date &&
+      Number.isInteger(level.par) && level.par >= 1 ? level.par : null;
+    return {
+      dayId: daily.date,
+      cleared: cleared,
+      moves: cleared ? daily.bestMoves : daily.progress.moves,
+      par: par
+    };
+  }
+  function saveDailyHistory() {
+    if (!streakEnabled) return;
+    try {
+      var entry = currentDailyHistoryEntry();
+      if (entry) dailyHistory.record(entry);
+    } catch (e) { /* history must never interrupt play */ }
+  }
+
   /* Daily Rack share line and streak summary. Plain selectable text only; no
-   * clipboard, network, storage or analytics. Both render only on the Daily
-   * Rack clear panel, and only when their flag is on. */
+   * clipboard, network or analytics. Rendering writes nothing. Both render only
+   * on the Daily Rack clear panel, and only when their flag is on. */
   function dailyExtrasHtml() {
     if (mode.kind !== 'daily' || !level || !level.won) return '';
     var out = '';
@@ -1613,19 +1715,13 @@ function rampReport(levels) {
     }
     if (streakEnabled) {
       try {
-        // #7 keeps only the current day's Daily Rack record, so the in-memory
-        // history holds that one day: cleared with its best moves, or played.
-        var history = [];
-        if (daily && Core.isDailyDate(daily.date)) {
-          var cleared = !!(daily.progress && daily.progress.won);
-          var moves = cleared && Number.isInteger(daily.bestMoves) && daily.bestMoves >= 0 ? daily.bestMoves :
-            (daily.progress && Number.isInteger(daily.progress.moves) ? daily.progress.moves : 0);
-          history.push({ dayId: daily.date, cleared: cleared, moves: moves, par: daily.date === mode.date ? par : null });
-        }
+        var entry = currentDailyHistoryEntry();
+        var history = dailyHistory.read();
+        if (entry) history = dailyHistory.include(history, entry);
         var s = summariseStreak(history, Core.utcDate(Date.now()));
-        out += '<p class="rs-daily-extra" data-daily-streak>Daily Rack streak: ' + s.currentStreak +
-          ' (best ' + s.bestStreak + ') · ' + s.clearedDays + ' of ' + s.playedDays + ' days cleared · ' +
-          s.parDays + ' at par</p>';
+        out += '<p class="rs-daily-extra" data-daily-streak>Daily Rack current streak: ' + s.currentStreak +
+          ' · best streak ' + s.bestStreak + ' · days on par ' + s.parDays +
+          ' · ' + s.clearedDays + ' of ' + s.playedDays + ' days cleared</p>';
       } catch (e) { /* invalid input: show nothing */ }
     }
     return out;
@@ -1940,6 +2036,7 @@ function rampReport(levels) {
     screen = 'play';
     overlay = null;
     saveSession();
+    if (streakEnabled) saveDailyHistory();
     render('vial-0');
     announce('Daily Rack for ' + daily.date + ' UTC. Par ' + level.par + '.');
     afterMoveChecks();
@@ -1956,6 +2053,8 @@ function rampReport(levels) {
     try {
       dailyRack = await prepareDailyRack(date);
       if (!daily || daily.date !== date) {
+        // Preserve the previous day's result, including one saved before history was enabled.
+        if (streakEnabled && daily) saveDailyHistory();
         daily = { v: 1, date: date, sound: save.sound, active: false, bestMoves: null, progress: null };
       }
       if (typeof daily.sound !== 'boolean') daily.sound = save.sound;
@@ -2047,6 +2146,9 @@ function rampReport(levels) {
     if (Core.isSealed(dst)) { sfx.seal(); msg += ' ' + pigment(dst[0]).name + ' sealed.'; }
     if (Core.isSolved(level.tubes)) { win(); return; }
     saveSession();
+    // The first move marks the day as played. Later uncleared moves cannot
+    // improve on fewer moves, and a clear replaces this entry.
+    if (streakEnabled && mode.kind === 'daily' && level.moves === 1) saveDailyHistory();
     updateBoard(0);
     announce(msg);
     afterMoveChecks();
@@ -2100,6 +2202,7 @@ function rampReport(levels) {
       if (daily.bestMoves === null || level.moves < daily.bestMoves) daily.bestMoves = level.moves;
       level.result = { stars: stars };
       saveSession();
+      if (streakEnabled) saveDailyHistory();
     } else {
       var gain = Core.stageScore(mode.stage, level.moves, level.par, stars);
       mode.score = mode.stageBase + gain;

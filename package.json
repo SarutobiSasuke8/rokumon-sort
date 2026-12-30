@@ -3,7 +3,7 @@
   "private": true,
   "description": "Dev-only checks for Rokumon Sort. Not needed to play: the game is index.html.",
   "scripts": {
-    "test": "node --test \"test/*.test.js\"",
+    "test": "node tools/run-tests.cjs",
     "smoke": "node test-smoke/smoke.mjs"
   },
   "engines": {

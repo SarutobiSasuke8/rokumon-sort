@@ -133,3 +133,7 @@ GitHub Actions runs both on every pull request (`.github/workflows/checks.yml`).
 - Hidden measures hide again when covered. That is deliberate (it is a memory element) but it is not explained in the game beyond the rules card.
 - The solver runs on the main thread. Starting a Night Pour stage or asking for a hint can take up to about 150 ms on a slow device.
 - Art is CSS and inline SVG only, and audio is simple synthesised tones.
+
+## Cover art
+
+`media/cover.webp` is the catalogue cover (1586 × 992, title baked in). `media/cover.svg` is its editable source, drawn in code with no third-party art or fonts embedded. The manifest points at `/media/rokumon-sort/cover.webp`, so hub intake copies the file to `public/media/rokumon-sort/` in the hub repository. Not yet approved as final art.

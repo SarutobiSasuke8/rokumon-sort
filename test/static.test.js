@@ -36,11 +36,24 @@ test('manifest identity and event list match the game', () => {
   const m = JSON.parse(fs.readFileSync(path.join(root, 'game-hub-manifest.json'), 'utf8'));
   assert.equal(m.slug, 'rokumon-sort');
   assert.equal(m.title, 'Rokumon Sort');
-  assert.equal(m.entry, 'index.html');
+  assert.equal(m.status, 'prototype');
+  assert.equal(m.visibility, 'unlisted');
+  assert.equal(m.publication.status, 'preview');
+  assert.equal(m.releasedAt, null);
+  assert.equal(m.media.cover, null);
+  assert.equal(m.delivery.mode, 'embedded');
+  assert.equal(m.delivery.release, m.version);
+  assert.equal(m.runtime.entry, '/games/rokumon-sort/index.html');
+  assert.deepEqual(m.players, { min: 1, max: 1 });
+  assert.equal(m.bridge.enabled, true);
+  assert.deepEqual(m.bridge.capabilities, ['score', 'event']);
   const C = loadCore();
-  assert.deepEqual(Object.keys(m.bridge.events).sort(), Object.keys(C.EVENTS).sort());
-  for (const [name, props] of Object.entries(m.bridge.events)) {
-    assert.deepEqual(props, JSON.parse(JSON.stringify(C.EVENTS[name])), name);
+  const names = m.bridge.events.map(({ name }) => name).sort();
+  const emitted = [...html.matchAll(/hub\.event\('([^']+)'/g)].map((match) => match[1]);
+  assert.deepEqual(names, [...new Set(emitted)].sort());
+  assert.deepEqual(names, Object.keys(C.EVENTS).sort());
+  for (const { name, properties } of m.bridge.events) {
+    assert.deepEqual(properties, JSON.parse(JSON.stringify(C.EVENTS[name])), name);
   }
   const versionInGame = html.match(/GAME_VERSION = '([^']+)'/)[1];
   assert.equal(m.version, versionInGame, 'manifest version matches the game');

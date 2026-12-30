@@ -41,7 +41,10 @@ test('manifest identity and event list match the game', () => {
   assert.equal(m.visibility, 'unlisted');
   assert.equal(m.publication.status, 'preview');
   assert.equal(m.releasedAt, null);
-  assert.equal(m.media.cover, null);
+  assert.equal(m.media.cover, '/media/rokumon-sort/cover.webp');
+  assert.ok(fs.existsSync(path.join(root, 'media', path.basename(m.media.cover))));
+  const rawManifest = fs.readFileSync(path.join(root, 'game-hub-manifest.json'), 'utf8');
+  assert.equal((rawManifest.match(/"media"\s*:/g) || []).length, 1, 'manifest has a single media object');
   assert.equal(m.delivery.mode, 'embedded');
   assert.equal(m.delivery.release, m.version);
   assert.equal(m.runtime.entry, '/games/rokumon-sort/index.html');

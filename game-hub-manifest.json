@@ -39,7 +39,7 @@
     "mobile": "partial"
   },
   "media": {
-    "cover": null,
+    "cover": "/media/rokumon-sort/cover.webp",
     "hero": null,
     "logo": null,
     "screenshots": [
@@ -64,7 +64,6 @@
     "allowFullscreen": true,
     "pointerLock": false
   },
-  "media": { "cover": "/media/rokumon-sort/cover.webp", "hero": null, "logo": null, "screenshots": [] },
   "bridge": {
     "version": 1,
     "enabled": true,

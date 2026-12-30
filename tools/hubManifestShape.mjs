@@ -1,6 +1,6 @@
 /** Rokumon hub manifest checks. Objects in, findings out. No filesystem access. */
 const DEFAULT_STATUS = ['prototype', 'alpha', 'beta', 'released'];
-const VISIBILITY = ['public', 'unlisted', 'hidden'];
+const VISIBILITY = ['public', 'unlisted', 'private'];
 const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const filled = (v) => typeof v === 'string' && v.trim() !== '';
 const hit = (code, field, detail) => ({ code, field, detail });
@@ -25,13 +25,14 @@ export function checkHubManifest(manifest, opts = {}) {
     if (o.labCandidate === true && manifest.status === 'released') {
       push('lab-status-mismatch', 'status', 'Lab candidates must use prototype until stage checks pass, not released.');
     }
-    if (manifest.visibility == null || manifest.visibility === '') push('missing-field', 'visibility', 'visibility must be one of: public, unlisted, hidden.');
+    if (manifest.visibility == null || manifest.visibility === '') push('missing-field', 'visibility', 'visibility must be one of: public, unlisted, private.');
     else if (typeof manifest.visibility !== 'string' || !VISIBILITY.includes(manifest.visibility)) push('invalid-visibility', 'visibility', `visibility "${String(manifest.visibility)}" is not allowed.`);
     const runtime = plain(manifest.runtime) ? manifest.runtime : null;
     if (!runtime || !filled(runtime.kind)) push('missing-field', 'runtime.kind', 'runtime.kind must be a non-empty string.');
     if (!runtime || !filled(runtime.entry)) push('missing-field', 'runtime.entry', 'runtime.entry must be a non-empty string.');
     const bridge = plain(manifest.bridge) ? manifest.bridge : null;
-    if (!bridge || !filled(bridge.version)) push('missing-field', 'bridge.version', 'bridge.version must be a non-empty string.');
+    if (!bridge || bridge.version === undefined) push('missing-field', 'bridge.version', 'bridge.version must be the number 1.');
+    else if (bridge.version !== 1) push('invalid-field', 'bridge.version', 'bridge.version must be the number 1.');
     if (!bridge || bridge.capabilities === undefined) push('missing-field', 'bridge.capabilities', 'bridge.capabilities must be an array.');
     else if (!Array.isArray(bridge.capabilities)) push('invalid-field', 'bridge.capabilities', 'bridge.capabilities must be an array.');
     const declared = [];

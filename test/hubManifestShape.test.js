@@ -10,7 +10,7 @@ function manifest(over = {}) {
     slug: 'rokumon-sort', title: 'Rokumon Sort', description: 'Sort tokens into the Rokumon catalogue.',
     status: 'prototype', visibility: 'unlisted', version: '0.1.0',
     runtime: { kind: 'iframe', entry: '/games/rokumon-sort/index.html' },
-    bridge: { version: '1', capabilities: ['score'], events: [{ name: 'score:update', properties: { score: 'number' } }] },
+    bridge: { version: 1, capabilities: ['score'], events: [{ name: 'score:update', properties: { score: 'number' } }] },
     ...over,
   };
 }
@@ -86,4 +86,24 @@ test('summary counts by code', () => {
   assert.equal(summary.byCode['legacy-manifest-shape'], 1);
   assert.equal(summary.byCode['missing-field'], 10);
   assert.deepEqual(summariseManifestChecks(null), { checked: 0, ok: 0, withFindings: 0, byCode: {} });
+});
+
+test('bridge.version is the numeric hub protocol version 1', () => {
+  assert.equal(checkHubManifest(manifest({ bridge: { version: 1, capabilities: [], events: [] } })).ok, true);
+  for (const version of ['1', '', 0, 2, 1.5, null, true, NaN, {}, []]) {
+    assert.deepEqual(pairs(checkHubManifest(manifest({ bridge: { version, capabilities: [] } }))), [['invalid-field', 'bridge.version']]);
+  }
+  assert.deepEqual(pairs(checkHubManifest(manifest({ bridge: { capabilities: [] } }))), [['missing-field', 'bridge.version']]);
+});
+
+test('visibility matches the hub schema, including private previews', () => {
+  for (const visibility of ['public', 'unlisted', 'private']) {
+    assert.equal(checkHubManifest(manifest({ visibility })).ok, true);
+  }
+  assert.deepEqual(pairs(checkHubManifest(manifest({ visibility: 'hidden' }))), [['invalid-visibility', 'visibility']]);
+});
+
+test('the current Rokumon Sort manifest has no findings', () => {
+  const current = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'game-hub-manifest.json'), 'utf8'));
+  assert.deepEqual(checkHubManifest(current, { labCandidate: true }), { ok: true, findings: [] });
 });

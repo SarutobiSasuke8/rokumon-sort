@@ -24,6 +24,21 @@ const PARENT_HTML = `<!doctype html><meta charset="utf-8"><body style="margin:0"
 <script>window.got = []; addEventListener('message', (e) => { if (e.origin === location.origin) window.got.push(e.data); });</script>
 <iframe id="f" src="/game/index.html" style="width:390px;height:844px;border:0"></iframe></body>`;
 
+const SDK = ORIGIN + '/hub-bridge.js';
+// Test fixture for the hub's same-origin v1 SDK.
+const SDK_FIXTURE = [
+  '(function () {',
+  '  function send(m) { window.sdkCalls.push(m.type); window.parent.postMessage(m, window.location.origin); }',
+  '  window.sdkCalls = [];',
+  '  window.Hub = {',
+  '    ready: function () { send({ type: "hub:ready", version: 1 }); },',
+  '    score: function (score) { send({ type: "hub:score", score: score }); },',
+  '    gameOver: function (score, durationMs) { var m = { type: "hub:gameover", score: score }; if (durationMs !== undefined) m.durationMs = durationMs; send(m); },',
+  '    event: function (name, data) { send({ type: "hub:event", version: 1, name: name, data: data }); }',
+  '  };',
+  '})();'
+].join('\n');
+
 let passed = 0;
 const failures = [];
 async function check(name, fn) {
@@ -41,7 +56,7 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
 
 const browser = await chromium.launch();
 
-async function open(kind = 'desktop', extra = {}) {
+async function open(kind = 'desktop', extra = {}, sdk = 'present') {
   const opts = kind === 'phone'
     ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }
     : { viewport: { width: 1280, height: 800 } };
@@ -51,12 +66,15 @@ async function open(kind = 'desktop', extra = {}) {
     const url = route.request().url();
     if (url === GAME) return route.fulfill({ contentType: 'text/html', body: HTML });
     if (url === PARENT) return route.fulfill({ contentType: 'text/html', body: PARENT_HTML });
+    if (url === SDK && route.request().frame() !== page.mainFrame()) return sdk === 'present'
+      ? route.fulfill({ contentType: 'application/javascript', body: SDK_FIXTURE })
+      : route.fulfill({ status: 404, contentType: 'text/plain', body: '' });
     if (!url.startsWith('data:')) foreign.push(url);
     return route.abort();
   });
   const page = await ctx.newPage();
   const errors = [];
-  page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(`${m.type()}: ${m.text()}`); });
+  page.on('console', (m) => { if ((m.type() === 'error' || m.type() === 'warning') && !(sdk === 'missing' && m.location().url === SDK)) errors.push(`${m.type()}: ${m.text()}`); });
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   const done = async () => {
     await ctx.close();
@@ -355,6 +373,10 @@ await check('hub: bridge v1 messages reach a same-origin parent and match the co
   for (const want of ['hub:ready', 'hub:event:level-start', 'hub:event:level-complete', 'hub:score']) {
     expect(types.includes(want), `parent received ${want} (got ${types.join(', ')})`);
   }
+  const ready = types.filter((t) => t === 'hub:ready').length;
+  expect(ready === 1, 'one ready message');
+  const sdkCalls = await game.evaluate(() => window.sdkCalls);
+  expect(sdkCalls && sdkCalls.includes('hub:event') && sdkCalls.includes('hub:score'), 'events and score sent through the loaded SDK: ' + JSON.stringify(sdkCalls));
   for (const m of got) {
     if (m.type === 'hub:event') {
       expect(m.version === 1 && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(m.name), `event name ok: ${m.name}`);
@@ -362,6 +384,23 @@ await check('hub: bridge v1 messages reach a same-origin parent and match the co
     }
     if (m.type === 'hub:score') expect(typeof m.score === 'number' && Number.isFinite(m.score), 'score is a number');
   }
+  await done();
+});
+
+await check('hub: direct bridge messages work when the SDK is missing', async () => {
+  const { page, done } = await open('desktop', {}, 'missing');
+  const missing = page.waitForResponse((r) => r.url() === SDK && r.status() === 404);
+  await page.goto(PARENT);
+  await missing;
+  const frame = page.frameLocator('#f');
+  await frame.getByRole('button', { name: 'Begin' }).click();
+  await frame.getByRole('button', { name: 'Campaign' }).click();
+  await frame.locator('.rs-gate[data-i="1"]').click();
+  await page.waitForFunction(() => window.got.some((m) => m.type === 'hub:event' && m.name === 'level-start'));
+  const got = await page.evaluate(() => window.got);
+  expect(got.filter((m) => m.type === 'hub:ready').length === 1, 'one direct ready message');
+  const game = page.frame({ url: GAME });
+  expect(await game.evaluate(() => !window.Hub), 'SDK is absent');
   await done();
 });
 

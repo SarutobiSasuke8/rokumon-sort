@@ -358,6 +358,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
 }
 .rs-card h3 { margin: 6px 0 0; font-size: 32px; font-weight: 500; }
 .rs-card p { color: #d9cbb8; font-size: 15px; line-height: 1.5; }
+.rs-card .rs-daily-extra { -webkit-user-select: text; user-select: text; font-size: 14px; }
 .rs-card .rs-actions { margin-top: 14px; }
 .rs-rules { text-align: left; margin: 8px 0 0; padding: 0; list-style: none; }
 .rs-rules li { margin: 0 0 8px; color: #e7dccb; font-size: 14px; line-height: 1.45; }
@@ -1059,6 +1060,172 @@ function rampReport(levels) {
 (function () {
   'use strict';
   var Core = window.RokumonSortCore;
+
+  /* ---- Spoiler-free Daily Rack share line, from Grok Build VPS lingxi-gbv-20261229-02 (inlined verbatim; the page must stay one self-contained file) ---- */
+  /**
+   * Spoiler-free Rokumon Sort Daily Rack share line.
+   * Reads the argument only. Does not touch the network, DOM, storage or files.
+   */
+
+  const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+  const MONTH_LENGTHS = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+  function isLeapYear(year) {
+    return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  }
+
+  function isRealUtcDay(dayId) {
+    if (typeof dayId !== "string") return false;
+    const match = DATE_RE.exec(dayId);
+    if (!match) return false;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    if (month < 1 || month > 12) return false;
+    const length = MONTH_LENGTHS[month] + (month === 2 && isLeapYear(year) ? 1 : 0);
+    return day >= 1 && day <= length;
+  }
+
+  function isWholeNumber(value) {
+    return typeof value === "number" && Number.isInteger(value);
+  }
+
+  /**
+   * @param {{ dayId: string, moves: number, par: number | null, cleared: boolean }} input
+   * @returns {string}
+   */
+  function formatDailyShare(input) {
+    if (input === null || typeof input !== "object") {
+      throw new TypeError("input must be an object");
+    }
+
+    const dayId = input.dayId;
+    const moves = input.moves;
+    const par = input.par;
+    const cleared = input.cleared;
+
+    if (!isRealUtcDay(dayId)) {
+      throw new TypeError("dayId must be a real UTC calendar date YYYY-MM-DD");
+    }
+    if (!isWholeNumber(moves) || moves < 0) {
+      throw new TypeError("moves must be an integer greater than or equal to 0");
+    }
+    if (par !== null && (!isWholeNumber(par) || par < 1)) {
+      throw new TypeError("par must be an integer greater than or equal to 1, or null");
+    }
+    if (typeof cleared !== "boolean") {
+      throw new TypeError("cleared must be a boolean");
+    }
+
+    const prefix = `Rokumon Sort Daily ${dayId}: `;
+    if (!cleared) return `${prefix}not cleared yet.`;
+
+    const parClause = par === null ? "" : ` (par ${par})`;
+    const perfect = moves === par ? " Perfect." : "";
+    return `${prefix}cleared in ${moves} moves${parClause}.${perfect}`;
+  }
+
+  /* ---- Daily Rack streak summary, from Grok Build VPS lingxi-gbv-20261230-01 (inlined verbatim; the page must stay one self-contained file) ---- */
+  const DAY_MS = 86_400_000;
+  const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+  function parseDayId(value) {
+    if (typeof value !== 'string') return null;
+    const m = DAY_RE.exec(value);
+    if (!m) return null;
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    const date = new Date(Date.UTC(y, mo - 1, d));
+    if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) {
+      return null;
+    }
+    return { id: value, ms: date.getTime() };
+  }
+
+  function prevDayId(dayId) {
+    const date = new Date(parseDayId(dayId).ms - DAY_MS);
+    const y = String(date.getUTCFullYear()).padStart(4, '0');
+    const mo = String(date.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(date.getUTCDate()).padStart(2, '0');
+    return `${y}-${mo}-${d}`;
+  }
+
+  function invalid(message) {
+    throw new TypeError(message);
+  }
+
+  function validateEntry(entry) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      invalid('history entry must be an object');
+    }
+    const parsed = parseDayId(entry.dayId);
+    if (!parsed) invalid(`invalid dayId: ${entry.dayId}`);
+    if (typeof entry.cleared !== 'boolean') invalid('cleared must be a boolean');
+    if (!Number.isInteger(entry.moves) || entry.moves < 0) invalid('moves must be an integer >= 0');
+    if (entry.par !== null && (!Number.isInteger(entry.par) || entry.par < 1)) {
+      invalid('par must be an integer >= 1 or null');
+    }
+    return parsed;
+  }
+
+  function streakEndingOn(clearedSet, endId) {
+    let count = 0;
+    for (let cursor = endId; clearedSet.has(cursor); cursor = prevDayId(cursor)) count += 1;
+    return count;
+  }
+
+  function summariseStreak(history, todayId) {
+    const today = parseDayId(todayId);
+    if (!today) invalid(`invalid todayId: ${todayId}`);
+    if (!Array.isArray(history)) invalid('history must be an array');
+
+    const days = new Map();
+    for (const entry of history) {
+      const parsed = validateEntry(entry);
+      if (parsed.ms > today.ms) {
+        throw new RangeError(`history entry ${parsed.id} is after todayId ${today.id}`);
+      }
+      let rec = days.get(parsed.id);
+      if (!rec) {
+        rec = { cleared: false, bestMoves: null, bestPar: null };
+        days.set(parsed.id, rec);
+      }
+      if (entry.cleared && (!rec.cleared || entry.moves < rec.bestMoves)) {
+        rec.cleared = true;
+        rec.bestMoves = entry.moves;
+        rec.bestPar = entry.par;
+      }
+    }
+
+    const clearedIds = [];
+    let parDays = 0;
+    for (const [id, rec] of days) {
+      if (!rec.cleared) continue;
+      clearedIds.push(id);
+      if (rec.bestPar !== null && rec.bestMoves <= rec.bestPar) parDays += 1;
+    }
+    clearedIds.sort();
+
+    const clearedSet = new Set(clearedIds);
+    let bestStreak = 0, run = 0, prevMs = null;
+    for (const id of clearedIds) {
+      const ms = parseDayId(id).ms;
+      run = prevMs !== null && ms === prevMs + DAY_MS ? run + 1 : 1;
+      if (run > bestStreak) bestStreak = run;
+      prevMs = ms;
+    }
+
+    return Object.freeze({
+      currentStreak: clearedSet.has(today.id)
+        ? streakEndingOn(clearedSet, today.id)
+        : streakEndingOn(clearedSet, prevDayId(today.id)),
+      bestStreak,
+      clearedDays: clearedIds.length,
+      playedDays: days.size,
+      parDays,
+      lastClearedId: clearedIds.length === 0 ? null : clearedIds[clearedIds.length - 1],
+    });
+  }
+
   var GAME_ID = 'rokumon-sort';
   var GAME_VERSION = '1.1.0';
   var POUR_MS = 700;
@@ -1271,6 +1438,9 @@ function rampReport(levels) {
   var flags = new URLSearchParams(window.location.search);
   var nightPourRamp = flags.get('ramp') === '1';
   var dailyEnabled = flags.get('daily') === '1';
+  // Both ship off: only ?daily=1&share=1 / ?daily=1&streak=1 turn them on.
+  var shareEnabled = dailyEnabled && flags.get('share') === '1';
+  var streakEnabled = dailyEnabled && flags.get('streak') === '1';
   var DAILY_KEY = 'rokumon-sort-daily-v1';
   var saveKey = Core.SAVE_KEY + (nightPourRamp ? '-ramp' : '');
   var sessionKey = Core.SESSION_KEY + (nightPourRamp ? '-ramp' : '');
@@ -1421,12 +1591,46 @@ function rampReport(levels) {
       '<button class="rs-btn ghost" data-act="quit" data-fk="quit">' + (mode.kind === 'daily' ? 'Back to title' : endless ? 'End run' : 'Leave gate') + '</button>' +
       '</div></div></div>';
   }
+  /* Daily Rack share line and streak summary. Plain selectable text only; no
+   * clipboard, network, storage or analytics. Both render only on the Daily
+   * Rack clear panel, and only when their flag is on. */
+  function dailyExtrasHtml() {
+    if (mode.kind !== 'daily' || !level || !level.won) return '';
+    var out = '';
+    var par = Number.isInteger(level.par) && level.par >= 1 ? level.par : null;
+    if (shareEnabled) {
+      try {
+        out += '<p class="rs-daily-extra" data-daily-share>' +
+          esc(formatDailyShare({ dayId: mode.date, moves: level.moves, par: par, cleared: true })) + '</p>';
+      } catch (e) { /* invalid input: show nothing */ }
+    }
+    if (streakEnabled) {
+      try {
+        // #7 keeps only the current day's Daily Rack record, so the in-memory
+        // history holds that one day: cleared with its best moves, or played.
+        var history = [];
+        if (daily && Core.isDailyDate(daily.date)) {
+          var cleared = !!(daily.progress && daily.progress.won);
+          var moves = cleared && Number.isInteger(daily.bestMoves) && daily.bestMoves >= 0 ? daily.bestMoves :
+            (daily.progress && Number.isInteger(daily.progress.moves) ? daily.progress.moves : 0);
+          history.push({ dayId: daily.date, cleared: cleared, moves: moves, par: daily.date === mode.date ? par : null });
+        }
+        var s = summariseStreak(history, Core.utcDate(Date.now()));
+        out += '<p class="rs-daily-extra" data-daily-streak>Daily Rack streak: ' + s.currentStreak +
+          ' (best ' + s.bestStreak + ') · ' + s.clearedDays + ' of ' + s.playedDays + ' days cleared · ' +
+          s.parDays + ' at par</p>';
+      } catch (e) { /* invalid input: show nothing */ }
+    }
+    return out;
+  }
+
   function winHtml() {
     var r = level.result;
     if (mode.kind === 'daily') {
       return '<div class="rs-modal" role="dialog" aria-modal="true" aria-labelledby="rs-win-title"><div class="rs-card">' +
         '<p class="rs-kicker">' + mode.date + ' UTC</p><h3 id="rs-win-title" class="rs-display">Daily Rack sealed</h3>' +
         starsHtml(r.stars, true) + '<p>' + level.moves + ' moves · par ' + level.par + ' · best ' + daily.bestMoves + '</p>' +
+        dailyExtrasHtml() +
         '<div class="rs-actions"><button class="rs-btn primary" data-act="replay" data-fk="replay">Pour again</button>' +
         '<button class="rs-btn ghost" data-act="quit" data-fk="quit">Back to title</button></div></div></div>';
     }

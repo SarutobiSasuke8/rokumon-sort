@@ -417,6 +417,7 @@ if (window.parent !== window) {
   var MAX_COLORS = 8;
   var SAVE_KEY = 'rokumon-sort-v1';
   var SESSION_KEY = 'rokumon-sort-session-v1';
+  var CHAPTER_KEY = 'rokumon-sort:chapter2:v1';
   var MAX_UNDO = 200;
   var SAVED_UNDO = 60;
 
@@ -454,6 +455,16 @@ if (window.parent !== window) {
     { id: 18, name: 'Crucible', par: 15, reveal: 1, tubes: [[0, 4, 1, 2], [1, 1, 5, 2], [2, 3], [3, 3], [4, 4, 4, 0], [5, 5, 7, 5], [6, 0, 2, 3], [7, 7, 7, 1], [6, 6, 6, 0]] },
     { id: 19, name: "Daimyo's Set", par: 15, reveal: 1, tubes: [[0, 5], [1, 1, 2, 5], [2, 2, 0, 1], [3, 3, 0, 2], [4, 4, 4, 0], [5], [6, 6, 6, 3], [7, 7, 6, 4], [5], [7, 7, 1, 3]] },
     { id: 20, name: 'The Sixth Gate', par: 14, reveal: 1, tubes: [[0, 0, 0, 3], [1, 6, 6, 3], [2, 2, 2, 1], [3, 3, 7, 5], [4], [5, 5, 4], [6, 6, 0, 4], [7, 1, 1, 2], [7, 7, 4, 5]] }
+  ];
+
+  /* Chapter 2 preview. The breadth-first solver proves each par; replay
+   * fixtures live under test/fixtures/chapter2-solutions.json. */
+  var CHAPTER_LEVELS = [
+    { id: 21, name: 'Afterglow', description: 'Split two overlapping colour loops.', par: 10, reveal: 4, tubes: [[0,0,1,2],[1,1,0,3],[2,2,3,1],[3,3,2,0],[],[]] },
+    { id: 22, name: 'Amber Weave', description: 'Leave room for the second amber pour.', par: 11, reveal: 4, tubes: [[0,0,1,2],[1,1,2,4],[2,2,0,3],[3,3,1,4],[4,4,0,3],[],[]] },
+    { id: 23, name: 'One Crucible', description: 'Use the partial vials to make room.', par: 11, reveal: 4, tubes: [[0,0,1],[1,1,2],[2,2,2,3],[3,3,4],[4,4,5,1],[5,5,3,0],[0,4,5],[]] },
+    { id: 24, name: 'Veiled Kiln', description: 'Work with only the top two layers visible.', par: 15, reveal: 2, tubes: [[0,0,4,1],[1,1,3,5],[2,2,5,0],[3,3,0,4],[4,4,2,5],[5,2,3,1],[],[]] },
+    { id: 25, name: 'Last Ember', description: 'Uncover and seal seven hidden pigments.', par: 16, reveal: 1, tubes: [[0,0,2,3],[1,1,4,2],[2,2,5,6],[3,3,0,4],[4,4,1,6],[5,5,3,1],[6,6,5,0],[],[]] }
   ];
 
   /* ---------- rules ---------- */
@@ -873,6 +884,10 @@ if (window.parent !== window) {
     } else {
       return null;
     }
+    return sanitizeSessionRack(raw, base, out);
+  }
+
+  function sanitizeSessionRack(raw, base, out) {
     if (!isValidRack(raw.tubes) || raw.tubes.length !== base.length || !sameContents(raw.tubes, base)) return null;
     if (!isInt(raw.moves, 0, 99999) || !isInt(raw.hints, 0, 3)) return null;
     out.tubes = cloneTubes(raw.tubes);
@@ -884,6 +899,24 @@ if (window.parent !== window) {
       if (okUndo) out.undo = raw.undo.map(cloneTubes);
     }
     return out;
+  }
+
+  function sanitizeChapter(raw, gate20Cleared) {
+    var chapter = { v: 1, best: {}, session: null };
+    if (!gate20Cleared || !isPlainObject(raw) || raw.v !== 1) return chapter;
+    for (var i = 0; i < CHAPTER_LEVELS.length; i++) {
+      var id = CHAPTER_LEVELS[i].id;
+      var best = isPlainObject(raw.best) ? raw.best[id] : null;
+      if (!isPlainObject(best) || !isInt(best.moves, 1, 99999) || !isInt(best.stars, 1, 3) ||
+          !isInt(best.score, 0, 10000)) break;
+      chapter.best[id] = { moves: best.moves, stars: best.stars, score: best.score };
+    }
+    var session = raw.session;
+    if (isPlainObject(session) && isInt(session.id, 21, 25) && (session.id === 21 || chapter.best[session.id - 1])) {
+      chapter.session = sanitizeSessionRack(session, CHAPTER_LEVELS[session.id - 21].tubes, { id: session.id });
+      if (chapter.session && isSolved(chapter.session.tubes)) chapter.session = null;
+    }
+    return chapter;
   }
 
   function sanitizeDailyProgress(raw, base) {
@@ -934,6 +967,7 @@ if (window.parent !== window) {
   var api = {
     CAPACITY: CAPACITY, MAX_UNDO: MAX_UNDO, SAVED_UNDO: SAVED_UNDO, SAVE_KEY: SAVE_KEY, SESSION_KEY: SESSION_KEY,
     PIGMENTS: PIGMENTS, LEVELS: LEVELS, EVENTS: EVENTS,
+    CHAPTER_KEY: CHAPTER_KEY, CHAPTER_LEVELS: CHAPTER_LEVELS, sanitizeChapter: sanitizeChapter,
     cloneTubes: cloneTubes, isSealed: isSealed, isSolved: isSolved, topRun: topRun,
     legalPour: legalPour, applyPour: applyPour, legalMoves: legalMoves, stateKey: stateKey,
     isStuck: isStuck, solve: solve, findHint: findHint,
@@ -1524,6 +1558,7 @@ function rampReport(levels) {
   var flags = new URLSearchParams(window.location.search);
   var nightPourRamp = flags.get('ramp') === '1';
   var dailyEnabled = flags.get('daily') === '1';
+  var chapterEnabled = flags.get('chapter2') === '1';
   // Both ship off: only ?daily=1&share=1 / ?daily=1&streak=1 turn them on.
   var shareEnabled = dailyEnabled && flags.get('share') === '1';
   var streakEnabled = dailyEnabled && flags.get('streak') === '1';
@@ -1532,6 +1567,12 @@ function rampReport(levels) {
   var saveKey = Core.SAVE_KEY + (nightPourRamp ? '-ramp' : '');
   var sessionKey = Core.SESSION_KEY + (nightPourRamp ? '-ramp' : '');
   var save = Core.sanitizeSave(readJSON(saveKey));
+  var clearedBaseGate20 = chapterEnabled && nightPourRamp && !!Core.sanitizeSave(readJSON(Core.SAVE_KEY)).best[20];
+  function gate20Cleared() { return !!save.best[20] || clearedBaseGate20; }
+  var chapter = chapterEnabled ? Core.sanitizeChapter(readJSON(Core.CHAPTER_KEY), gate20Cleared()) : null;
+  function chapterGateUnlocked(id) {
+    return chapterEnabled && gate20Cleared() && (id === 21 || !!chapter.best[id - 1]);
+  }
   var daily = dailyEnabled ? readJSON(DAILY_KEY) : null;
   if (!daily || daily.v !== 1 || typeof daily.active !== 'boolean' || !Core.isDailyDate(daily.date)) daily = null;
   var dailyRack = null;
@@ -1582,6 +1623,13 @@ function rampReport(levels) {
       writeJSON(DAILY_KEY, daily);
       return;
     }
+    if (mode.kind === 'chapter2') {
+      chapter.session = level.won ? null : {
+        id: mode.id, tubes: level.tubes, moves: level.moves, hints: level.hints, undo: level.undo
+      };
+      writeJSON(Core.CHAPTER_KEY, chapter);
+      return;
+    }
     if (mode.kind === 'campaign') {
       if (level.won) { removeKey(sessionKey); return; }
       writeJSON(sessionKey, { v: 1, kind: 'campaign', id: mode.id, tubes: level.tubes, moves: level.moves, hints: level.hints, undo: undo });
@@ -1597,7 +1645,14 @@ function rampReport(levels) {
       writeJSON(sessionKey, base);
     }
   }
-  function clearSession() { removeKey(sessionKey); }
+  function clearSession() {
+    if (mode.kind === 'chapter2') {
+      chapter.session = null;
+      writeJSON(Core.CHAPTER_KEY, chapter);
+    } else {
+      removeKey(sessionKey);
+    }
+  }
 
   /* ---------- rendering ---------- */
 
@@ -1624,24 +1679,27 @@ function rampReport(levels) {
       (sound ? 'Sound on' : 'Sound off') + '</button>';
   }
   function selectHtml() {
-    var gates = Core.LEVELS.map(function (l) {
-      var locked = l.id > save.unlocked;
-      var best = save.best[String(l.id)];
+    function gateButton(l, locked, best) {
       var label = 'Gate ' + l.id + ', ' + l.name + ', ' + (locked ? 'locked' : best ? best.stars + ' of 3 seals, best ' + best.moves + ' moves' : 'not cleared');
       return '<button class="rs-gate' + (locked ? ' is-locked' : '') + (best ? ' is-done' : '') + '" data-act="gate" data-i="' + l.id +
         '" data-fk="gate-' + l.id + '" aria-label="' + esc(label) + '"' + (locked ? ' disabled' : '') + '>' +
         '<strong>' + l.id + '</strong><em>' + esc(l.name) + '</em>' + starsHtml(best ? best.stars : 0, false) + '</button>';
-    }).join('');
+    }
+    var gates = Core.LEVELS.map(function (l) { return gateButton(l, l.id > save.unlocked, save.best[l.id]); }).join('');
+    var second = chapterEnabled ? '<h2 class="rs-display">Chapter 2</h2><p>' + (gate20Cleared()
+      ? Core.totalStars(chapter) + ' / 15 seals' : 'Clear gate 20 to unlock Chapter 2.') + '</p><div class="rs-grid">' +
+      Core.CHAPTER_LEVELS.map(function (l) { return gateButton(l, !chapterGateUnlocked(l.id), chapter.best[l.id]); }).join('') +
+      '</div>' : '';
     return '<section class="rs-screen"><div class="rs-select">' +
       '<div class="rs-head"><button class="rs-iconbtn" data-act="menu" data-fk="menu" aria-label="Back to title">' + ICONS.back + '</button>' +
       '<h2 class="rs-display">The Six Gates</h2></div>' +
-      '<div class="rs-grid">' + gates + '</div></div></section>';
+      '<div class="rs-grid">' + gates + '</div>' + second + '</div></section>';
   }
   function playHtml() {
     if (!level) return '';
     return '<section class="rs-screen"><div class="rs-play">' +
       '<div class="rs-playhead">' +
-      '<button class="rs-iconbtn" data-act="back" data-fk="back" aria-label="' + (mode.kind === 'campaign' ? 'Back to gates' : 'Pause run') + '">' + ICONS.back + '</button>' +
+      '<button class="rs-iconbtn" data-act="back" data-fk="back" aria-label="' + (mode.kind === 'campaign' || mode.kind === 'chapter2' ? 'Back to gates' : 'Pause run') + '">' + ICONS.back + '</button>' +
       '<div class="rs-titles"><h2 class="rs-display">' + esc(level.name) + '</h2><p>' + esc(level.subtitle) + ' · par ' + level.par + '</p></div>' +
       '<div class="rs-moves"><b data-moves>' + level.moves + '</b><span>Moves</span></div></div>' +
       '<p class="rs-coach" data-coach></p>' +
@@ -1738,7 +1796,8 @@ function rampReport(levels) {
         '<button class="rs-btn ghost" data-act="quit" data-fk="quit">Back to title</button></div></div></div>';
     }
     var endless = mode.kind === 'endless';
-    var finale = !endless && mode.id === Core.LEVELS.length;
+    var chapterFinale = mode.kind === 'chapter2' && mode.id === 25;
+    var finale = mode.kind === 'campaign' && mode.id === Core.LEVELS.length;
     var title = finale ? 'Sixth Gate' : endless ? 'Stage ' + mode.stage : level.name;
     var line = finale ? 'The catalogue is sealed in ' + level.moves + ' moves.' :
       level.moves + ' moves · par ' + level.par + '. ' + (r.improved ? 'A finer pour.' : 'Best ' + r.bestMoves + '.');
@@ -1748,9 +1807,9 @@ function rampReport(levels) {
       '<div id="rs-win-desc"><p>' + r.stars + ' of 3 seals. ' + esc(line) + '</p>' +
       '<p>' + (endless ? 'Run score ' + mode.score : 'Level score ' + r.score) + '</p></div>' +
       '<div class="rs-actions">' +
-      (finale ? '' : '<button class="rs-btn primary" data-act="next" data-fk="next">' + (endless ? 'Next crucible' : 'Next gate') + '</button>') +
+      ((chapterFinale || (finale && !chapterEnabled)) ? '' : '<button class="rs-btn primary" data-act="next" data-fk="next">' + (endless ? 'Next crucible' : 'Next gate') + '</button>') +
       '<button class="rs-btn" data-act="replay" data-fk="replay">Pour again</button>' +
-      '<button class="rs-btn ghost" data-act="quit" data-fk="w-quit">' + (endless ? 'End run' : 'Level select') + '</button>' +
+      '<button class="rs-btn ghost" data-act="quit" data-fk="w-quit">' + (endless ? 'End run' : chapterFinale ? 'Back to title' : 'Level select') + '</button>' +
       '</div></div></div>';
   }
   function overlayHtml() {
@@ -1953,18 +2012,20 @@ function rampReport(levels) {
   }
 
   function startCampaign(id, resume) {
-    var def = Core.LEVELS[id - 1];
-    if (!def || id > save.unlocked) return;
+    var second = id > Core.LEVELS.length;
+    var def = second ? Core.CHAPTER_LEVELS[id - 21] : Core.LEVELS[id - 1];
+    if (!def || (second ? !chapterGateUnlocked(id) : id > save.unlocked)) return;
     stopTimers();
-    mode = { kind: 'campaign', id: id };
+    mode = { kind: second ? 'chapter2' : 'campaign', id: id };
     level = newLevel({
-      name: def.name, subtitle: 'Gate ' + id + ' of ' + Core.LEVELS.length, tubes: resume ? resume.tubes : Core.cloneTubes(def.tubes),
+      name: def.name, subtitle: second ? 'Gate ' + id + ' · ' + def.description : 'Gate ' + id + ' of ' + Core.LEVELS.length,
+      tubes: resume ? resume.tubes : Core.cloneTubes(def.tubes),
       initial: def.tubes, reveal: def.reveal, par: def.par, colors: Core.countColors(def.tubes),
       moves: resume ? resume.moves : 0, hints: resume ? resume.hints : 3, undo: resume ? resume.undo : [], coach: id === 1 && !resume && !save.best['1']
     });
     screen = 'play';
     overlay = null;
-    if (!resume) hub.event('level-start', { mode: 'campaign', level: id, par: def.par, colors: level.colors });
+    if (!resume) hub.event('level-start', { mode: mode.kind, level: id, par: def.par, colors: level.colors });
     saveSession();
     render('vial-0');
     announce((resume ? 'Resumed ' : '') + def.name + '. Par ' + def.par + '. ' + level.tubes.length + ' vials.');
@@ -2181,7 +2242,16 @@ function rampReport(levels) {
     level.status = null;
     stopTimers();
     var stars = Core.starsFor(level.moves, level.par);
-    if (mode.kind === 'campaign') {
+    if (mode.kind === 'chapter2') {
+      var chapterScore = Core.levelScore(level.moves, level.par, stars);
+      var bestChapter = chapter.best[mode.id];
+      var chapterImproved = !bestChapter || stars > bestChapter.stars || (stars === bestChapter.stars && level.moves < bestChapter.moves);
+      if (chapterImproved) chapter.best[mode.id] = { moves: level.moves, stars: stars, score: chapterScore };
+      clearSession();
+      level.result = { stars: stars, score: chapter.best[mode.id].score, improved: chapterImproved, bestMoves: chapter.best[mode.id].moves };
+      hub.event('level-complete', { mode: mode.kind, level: mode.id, moves: level.moves, stars: stars,
+        par: level.par, levelScore: chapterScore, score: Core.totalScore(chapter) });
+    } else if (mode.kind === 'campaign') {
       var gained = Core.levelScore(level.moves, level.par, stars);
       var key = String(mode.id);
       var prev = save.best[key];
@@ -2260,7 +2330,7 @@ function rampReport(levels) {
     level.hint = { from: h.move.from, to: h.move.to };
     level.selected = null;
     level.cursor = h.move.from;
-    if (mode.kind !== 'daily') hub.event('hint-used', { mode: mode.kind, level: mode.kind === 'campaign' ? mode.id : mode.stage, hintsLeft: level.hints });
+    if (mode.kind !== 'daily') hub.event('hint-used', { mode: mode.kind, level: mode.id ?? mode.stage, hintsLeft: level.hints });
     sfx.select();
     saveSession();
     updateBoard(0);
@@ -2323,8 +2393,9 @@ function rampReport(levels) {
     }
     clearSession();
     if (mode.kind === 'endless') { endRun(); screen = 'menu'; }
+    else if (mode.kind === 'chapter2' && mode.id === 25 && level.won) screen = 'menu';
     else screen = 'select';
-    var from = mode.kind === 'campaign' ? 'gate-' + mode.id : 'endless';
+    var from = screen === 'menu' ? (mode.kind === 'endless' ? 'endless' : 'campaign') : 'gate-' + mode.id;
     overlay = null;
     level = null;
     render(from);
@@ -2334,8 +2405,8 @@ function rampReport(levels) {
   function next() {
     if (!level || !level.won) return;
     if (mode.kind === 'daily') return;
-    if (mode.kind === 'campaign') {
-      if (mode.id >= Core.LEVELS.length) { leave(); return; }
+    if (mode.kind === 'campaign' || mode.kind === 'chapter2') {
+      if ((mode.id === Core.LEVELS.length && !chapterEnabled) || mode.id === 25) { leave(); return; }
       startCampaign(mode.id + 1);
     } else {
       mode.stage += 1;
@@ -2379,7 +2450,7 @@ function rampReport(levels) {
       case 'hint': useHint(); break;
       case 'pause': openPause(); break;
       case 'resume': overlay = null; render(); break;
-      case 'back': if (mode.kind !== 'campaign') openPause(); else leave(); break;
+      case 'back': if (mode.kind === 'campaign' || mode.kind === 'chapter2') leave(); else openPause(); break;
       case 'quit': leave(); break;
       case 'next': next(); break;
       case 'replay': replay(); break;
@@ -2484,6 +2555,8 @@ function rampReport(levels) {
   hub.ready();
   if (daily && daily.active) {
     void startDaily(true);
+  } else if (chapter?.session) {
+    startCampaign(chapter.session.id, chapter.session);
   } else if (resumed && resumed.kind === 'campaign') {
     startCampaign(resumed.id, resumed);
   } else if (resumed && resumed.kind === 'endless') {

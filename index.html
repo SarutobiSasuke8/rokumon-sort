@@ -358,6 +358,7 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
 }
 .rs-card h3 { margin: 6px 0 0; font-size: 32px; font-weight: 500; }
 .rs-card p { color: #d9cbb8; font-size: 15px; line-height: 1.5; }
+.rs-memory p { font-size: 13px; margin: .4rem 0 .7rem; }
 .rs-card .rs-daily-extra { -webkit-user-select: text; user-select: text; font-size: 14px; }
 .rs-card .rs-actions { margin-top: 14px; }
 .rs-rules { text-align: left; margin: 8px 0 0; padding: 0; list-style: none; }
@@ -826,6 +827,7 @@ if (window.parent !== window) {
     }
     if (isInt(raw.endlessBest, 0, 1e9)) out.endlessBest = raw.endlessBest;
     if (typeof raw.sound === 'boolean') out.sound = raw.sound;
+    if (raw.assistedGate20 === true) out.assistedGate20 = true;
     if (typeof raw.seenHelp === 'boolean') out.seenHelp = raw.seenHelp;
     return out;
   }
@@ -904,15 +906,19 @@ if (window.parent !== window) {
   function sanitizeChapter(raw, gate20Cleared) {
     var chapter = { v: 1, best: {}, session: null };
     if (!gate20Cleared || !isPlainObject(raw) || raw.v !== 1) return chapter;
+    if (isInt(raw.unlocked, 22, 25)) chapter.unlocked = raw.unlocked;
     for (var i = 0; i < CHAPTER_LEVELS.length; i++) {
       var id = CHAPTER_LEVELS[i].id;
       var best = isPlainObject(raw.best) ? raw.best[id] : null;
       if (!isPlainObject(best) || !isInt(best.moves, 1, 99999) || !isInt(best.stars, 1, 3) ||
-          !isInt(best.score, 0, 10000)) break;
+          !isInt(best.score, 0, 10000)) {
+        if (id < (chapter.unlocked || 21)) continue;
+        break;
+      }
       chapter.best[id] = { moves: best.moves, stars: best.stars, score: best.score };
     }
     var session = raw.session;
-    if (isPlainObject(session) && isInt(session.id, 21, 25) && (session.id === 21 || chapter.best[session.id - 1])) {
+    if (isPlainObject(session) && isInt(session.id, 21, 25) && (session.id <= (chapter.unlocked || 21) || chapter.best[session.id - 1])) {
       chapter.session = sanitizeSessionRack(session, CHAPTER_LEVELS[session.id - 21].tubes, { id: session.id });
       if (chapter.session && isSolved(chapter.session.tubes)) chapter.session = null;
     }
@@ -1567,14 +1573,30 @@ function rampReport(levels) {
   var saveKey = Core.SAVE_KEY + (nightPourRamp ? '-ramp' : '');
   var sessionKey = Core.SESSION_KEY + (nightPourRamp ? '-ramp' : '');
   var save = Core.sanitizeSave(readJSON(saveKey));
-  var clearedBaseGate20 = chapterEnabled && nightPourRamp && !!Core.sanitizeSave(readJSON(Core.SAVE_KEY)).best[20];
-  function gate20Cleared() { return !!save.best[20] || clearedBaseGate20; }
+  var clearedBaseGate20 = chapterEnabled && nightPourRamp && (function () {
+    var base = Core.sanitizeSave(readJSON(Core.SAVE_KEY));
+    return !!base.best[20] || base.assistedGate20 === true;
+  })();
+  function gate20Cleared() { return !!save.best[20] || save.assistedGate20 === true || clearedBaseGate20; }
   var chapter = chapterEnabled ? Core.sanitizeChapter(readJSON(Core.CHAPTER_KEY), gate20Cleared()) : null;
   function chapterGateUnlocked(id) {
-    return chapterEnabled && gate20Cleared() && (id === 21 || !!chapter.best[id - 1]);
+    return chapterEnabled && gate20Cleared() && (id <= (chapter.unlocked || 21) || !!chapter.best[id - 1]);
   }
   var daily = dailyEnabled ? readJSON(DAILY_KEY) : null;
   if (!daily || daily.v !== 1 || typeof daily.active !== 'boolean' || !Core.isDailyDate(daily.date)) daily = null;
+  var memoryEnabled = flags.get('memory') === '1';
+  var MEMORY_KEY = 'rokumon-sort:memory-assist:v1';
+  var memory = { v: 1, enabled: false, best: {}, attempt: null };
+  var remembered = memoryEnabled ? readJSON(MEMORY_KEY) : null;
+  if (remembered && remembered.v === 1 && typeof remembered.enabled === 'boolean' &&
+      remembered.best && typeof remembered.best === 'object' && !Array.isArray(remembered.best)) {
+    memory.enabled = remembered.enabled;
+    for (var [key, best] of Object.entries(remembered.best)) {
+      if (/^(campaign|chapter2)-(ramp-)?\d{1,2}$|^daily-\d{4}-\d{2}-\d{2}$/.test(key) &&
+          Number.isInteger(best) && best >= 1 && best <= 99999) memory.best[key] = best;
+    }
+    memory.attempt = remembered.attempt || null;
+  }
   var dailyRack = null;
   var preparingDaily = false;
   setMuted(!save.sound);
@@ -1613,11 +1635,103 @@ function rampReport(levels) {
     };
   }
 
+  function memoryId() {
+    if (mode.kind === 'daily') return 'daily-' + mode.date;
+    var prefix = mode.kind + '-' + (nightPourRamp ? 'ramp-' : '');
+    if (mode.kind === 'endless') return prefix + mode.seed + '-' + mode.startedAt + '-' + mode.stage;
+    return prefix + mode.id;
+  }
+
+  function memoryLayout(board, originals) {
+    var pools = Core.PIGMENTS.map(function (_, color) {
+      return originals.flatMap(function (c, id) { return c === color ? [id] : []; });
+    });
+    return board.map(function (tube) { return tube.map(function (color) { return pools[color].shift(); }); });
+  }
+
+  function memoryLayoutValid(ids, board, originals) {
+    if (!Array.isArray(ids) || ids.length !== board.length) return false;
+    var used = new Set();
+    return ids.every(function (tube, i) {
+      return Array.isArray(tube) && tube.length === board[i].length && tube.every(function (id, j) {
+        if (!Number.isInteger(id) || id < 0 || originals[id] !== board[i][j] || used.has(id)) return false;
+        used.add(id);
+        return true;
+      });
+    });
+  }
+
+  function memoryRestore(resume) {
+    if (!memoryEnabled) return false;
+    var original = level.initial.flat();
+    var saved = resume && memory.attempt && memory.attempt.id === memoryId() ? memory.attempt : null;
+    var history = mode.kind === 'chapter2' ? level.undo : level.undo.slice(-Core.SAVED_UNDO);
+    var valid = saved && saved.moves === level.moves && typeof saved.assisted === 'boolean' &&
+      memoryLayoutValid(saved.ids, level.tubes, original) &&
+      Array.isArray(saved.undo) && saved.undo.length === history.length &&
+      saved.undo.every(function (ids, i) { return memoryLayoutValid(ids, history[i], original); }) &&
+      Array.isArray(saved.seen) && saved.seen.length <= original.length &&
+      saved.seen.every(function (id) { return Number.isInteger(id) && id >= 0 && id < original.length; });
+    if (resume && memory.attempt && !valid) memory.enabled = false;
+    level.memory = valid
+      ? { ids: saved.ids, undo: saved.undo, seen: new Set(saved.seen), assisted: saved.assisted }
+      : { ids: memoryLayout(level.tubes, original), undo: level.undo.map(function (rack) { return memoryLayout(rack, original); }),
+          seen: new Set(), assisted: false };
+    if (valid && history.length < level.undo.length) {
+      level.memory.undo = level.undo.slice(0, -history.length).map(function (board) { return memoryLayout(board, original); }).concat(saved.undo);
+    }
+    seePigments();
+    return !!valid;
+  }
+
+  function seePigments() {
+    if (!level.memory || !memory.enabled) return;
+    if (level.reveal < Core.CAPACITY) level.memory.assisted = true;
+    level.memory.ids.forEach(function (tube) {
+      tube.slice(-level.reveal).forEach(function (id) { level.memory.seen.add(id); });
+    });
+  }
+
+  function assistedAttempt() { return !!(level && level.memory && level.memory.assisted); }
+
+  function storeMemory(undo) {
+    if (!memoryEnabled) return;
+    if (level && level.memory && !level.won) {
+      memory.attempt = {
+        id: memoryId(), moves: level.moves, assisted: assistedAttempt(), ids: level.memory.ids,
+        undo: undo.length ? level.memory.undo.slice(-undo.length) : [],
+        seen: [...level.memory.seen]
+      };
+      if (mode.kind === 'daily' && assistedAttempt()) {
+        memory.attempt.daily = { tubes: level.tubes, moves: level.moves, hints: level.hints, undo: undo, won: false };
+      }
+    } else memory.attempt = null;
+    writeJSON(MEMORY_KEY, memory);
+  }
+
+  function memoryControl() {
+    if (!memoryEnabled) return '';
+    return '<div class="rs-memory"><button class="rs-btn ghost" data-act="memory" data-fk="memory"' +
+      ' aria-pressed="' + memory.enabled + '" aria-describedby="rs-memory-note">Keep revealed pigment visible</button>' +
+      '<p id="rs-memory-note">Assisted gates still unlock the next gate. Assisted clears use separate results and do not earn official score, daily streaks or share lines.</p></div>';
+  }
+
+  function toggleMemory() {
+    if (!memoryEnabled || (level && level.anim)) return;
+    memory.enabled = !memory.enabled;
+    if (level && screen === 'play') { seePigments(); saveSession(); }
+    else writeJSON(MEMORY_KEY, memory);
+    render('memory');
+    announce(memory.enabled ? 'Memory assist on.' : 'Memory assist off.');
+  }
+
   /* ---------- in-progress session (so a reload resumes the rack) ---------- */
 
   function saveSession() {
     if (!level || screen !== 'play') return;
     var undo = level.undo.slice(-Core.SAVED_UNDO);
+    storeMemory(mode.kind === 'chapter2' ? level.undo : undo);
+    if (mode.kind === 'daily' && assistedAttempt()) return;
     if (mode.kind === 'daily') {
       daily.progress = { tubes: level.tubes, moves: level.moves, hints: level.hints, undo: undo, won: level.won };
       writeJSON(DAILY_KEY, daily);
@@ -1646,6 +1760,10 @@ function rampReport(levels) {
     }
   }
   function clearSession() {
+    if (memoryEnabled && level) {
+      memory.attempt = null;
+      writeJSON(MEMORY_KEY, memory);
+    }
     if (mode.kind === 'chapter2') {
       chapter.session = null;
       writeJSON(Core.CHAPTER_KEY, chapter);
@@ -1680,10 +1798,13 @@ function rampReport(levels) {
   }
   function selectHtml() {
     function gateButton(l, locked, best) {
-      var label = 'Gate ' + l.id + ', ' + l.name + ', ' + (locked ? 'locked' : best ? best.stars + ' of 3 seals, best ' + best.moves + ' moves' : 'not cleared');
+      var personal = memoryEnabled && memory.best[(l.id > 20 ? 'chapter2-' : 'campaign-') +
+        (nightPourRamp ? 'ramp-' : '') + l.id];
+      var label = 'Gate ' + l.id + ', ' + l.name + ', ' + (locked ? 'locked' : best ? best.stars + ' of 3 seals, best ' + best.moves + ' moves' : personal ? 'assisted best ' + personal + ' moves' : 'not cleared');
       return '<button class="rs-gate' + (locked ? ' is-locked' : '') + (best ? ' is-done' : '') + '" data-act="gate" data-i="' + l.id +
         '" data-fk="gate-' + l.id + '" aria-label="' + esc(label) + '"' + (locked ? ' disabled' : '') + '>' +
-        '<strong>' + l.id + '</strong><em>' + esc(l.name) + '</em>' + starsHtml(best ? best.stars : 0, false) + '</button>';
+        '<strong>' + l.id + '</strong><em>' + esc(l.name) + '</em>' + starsHtml(best ? best.stars : 0, false) +
+        (personal && !best ? '<small>Assisted</small>' : '') + '</button>';
     }
     var gates = Core.LEVELS.map(function (l) { return gateButton(l, l.id > save.unlocked, save.best[l.id]); }).join('');
     var second = chapterEnabled ? '<h2 class="rs-display">Chapter 2</h2><p>' + (gate20Cleared()
@@ -1722,13 +1843,13 @@ function rampReport(levels) {
       '<li><b>4.</b> Only the top run of one colour moves, and only as far as there is room.</li>' +
       '<li><b>5.</b> A full vial of one colour seals. Seal every colour.</li>' +
       '<li><b>6.</b> Later gates hide deeper pigment until it reaches the top. Each colour also has its own seal mark.</li>' +
-      '</ol><div class="rs-actions"><button class="rs-btn primary" data-act="close-help" data-fk="close-help">' + (helpFromPause ? 'Back' : 'Begin') + '</button></div>' +
+      '</ol>' + memoryControl() + '<div class="rs-actions"><button class="rs-btn primary" data-act="close-help" data-fk="close-help">' + (helpFromPause ? 'Back' : 'Begin') + '</button></div>' +
       '</div></div>';
   }
   function pauseHtml() {
     var endless = mode.kind === 'endless';
     return '<div class="rs-modal" role="dialog" aria-modal="true" aria-labelledby="rs-pause-title"><div class="rs-card">' +
-      '<p class="rs-kicker">Held</p><h3 id="rs-pause-title" class="rs-display">Paused</h3><div class="rs-actions">' +
+      '<p class="rs-kicker">Held</p><h3 id="rs-pause-title" class="rs-display">Paused</h3>' + memoryControl() + '<div class="rs-actions">' +
       '<button class="rs-btn primary" data-act="resume" data-fk="resume">Resume</button>' +
       '<button class="rs-btn" data-act="restart" data-fk="p-restart">' + (mode.kind === 'daily' ? 'Restart rack' : endless ? 'Restart stage' : 'Restart gate') + '</button>' +
       '<button class="rs-btn ghost" data-act="help" data-fk="p-help">How to pour</button>' +
@@ -1787,6 +1908,21 @@ function rampReport(levels) {
 
   function winHtml() {
     var r = level.result;
+    if (r.assisted) {
+      var canAdvance = mode.kind === 'endless' || (mode.kind === 'campaign' && (mode.id < 20 || chapterEnabled)) ||
+        (mode.kind === 'chapter2' && mode.id < 25);
+      var detail = mode.kind === 'endless' ? 'No points banked.' : 'Assisted best ' + r.bestMoves + ' moves.';
+      return '<div class="rs-modal" role="dialog" aria-modal="true" aria-labelledby="rs-win-title"><div class="rs-card">' +
+        '<p class="rs-kicker">' + esc(level.name) + '</p><h3 id="rs-win-title" class="rs-display">Assisted clear</h3>' +
+        '<p>' + level.moves + ' moves · par ' + level.par + '. ' + detail + '</p>' +
+        '<div class="rs-actions">' +
+        (canAdvance ? '<button class="rs-btn primary" data-act="next" data-fk="next">' +
+          (mode.kind === 'endless' ? 'Next crucible' : 'Next gate') + '</button>' : '') +
+        '<button class="rs-btn" data-act="replay" data-fk="replay">Pour again</button>' +
+        '<button class="rs-btn ghost" data-act="quit" data-fk="quit">' +
+        (mode.kind === 'endless' ? 'End run' : mode.kind === 'daily' || mode.id === 25 ? 'Back to title' : 'Level select') +
+        '</button></div></div></div>';
+    }
     if (mode.kind === 'daily') {
       return '<div class="rs-modal" role="dialog" aria-modal="true" aria-labelledby="rs-win-title"><div class="rs-card">' +
         '<p class="rs-kicker">' + mode.date + ' UTC</p><h3 id="rs-win-title" class="rs-display">Daily Rack sealed</h3>' +
@@ -1876,19 +2012,22 @@ function rampReport(levels) {
       var f = cells[i].frac;
       while (f > 0.02) {
         var part = Math.min(1, f);
-        out.push({ color: cells[i].color, frac: part, hidden: false });
+        out.push({ color: cells[i].color, frac: part, hidden: false, known: cells[i].known });
         f -= part;
       }
     }
     var depth = 0;
     for (var j = out.length - 1; j >= 0; j--) {
-      out[j].hidden = depth >= reveal - 0.001;
+      out[j].hidden = !out[j].known && depth >= reveal - 0.001;
       depth += out[j].frac;
     }
     return out;
   }
   function frameLayers(t) {
-    var cells = level.tubes.map(function (tube) { return tube.map(function (c) { return { color: c, frac: 1 }; }); });
+    var track = level.memory && memory.enabled;
+    var cells = level.tubes.map(function (tube, i) { return tube.map(function (c, j) {
+      return { color: c, frac: 1, known: track && level.memory.seen.has(level.memory.ids[i][j]) };
+    }); });
     var a = level.anim;
     if (a) {
       var out = smooth(0.08, 0.62, t) * a.amount;
@@ -1900,7 +2039,12 @@ function rampReport(levels) {
         out -= take;
       }
       cells[a.from] = src.filter(function (c) { return c.frac > 0.02; });
-      if (inn > 0.02) cells[a.to].push({ color: a.color, frac: inn });
+      if (track) {
+        var ids = level.memory.ids[a.from].slice(-a.amount);
+        for (var j = 0; j < ids.length && inn > 0.02; j++, inn--) {
+          cells[a.to].push({ color: a.color, frac: Math.min(1, inn), known: level.memory.seen.has(ids[j]) });
+        }
+      } else if (inn > 0.02) cells[a.to].push({ color: a.color, frac: inn });
     }
     return cells.map(function (c) { return splitLayers(c, level.reveal); });
   }
@@ -1915,9 +2059,14 @@ function rampReport(levels) {
         '"><svg class="rs-mark" viewBox="0 0 16 16" aria-hidden="true">' + markSvg(p.mark) + '</svg></span>';
     }).join('');
   }
-  function vialLabel(tube, i) {
+  function vialLabel(tube, i, layers) {
     var parts = ['Vial ' + (i + 1)];
-    if (Core.isSealed(tube)) parts.push('sealed ' + pigment(tube[0]).name);
+    if (level.memory && memory.enabled && layers.length) {
+      parts.push(layers.slice().reverse().map(function (layer) {
+        return layer.hidden ? 'hidden pigment' : pigment(layer.color).name;
+      }).join(', '));
+      if (Core.isSealed(tube)) parts.push('sealed');
+    } else if (Core.isSealed(tube)) parts.push('sealed ' + pigment(tube[0]).name);
     else if (!tube.length) parts.push('empty');
     else {
       var run = Core.topRun(tube);
@@ -1947,7 +2096,7 @@ function rampReport(levels) {
       if (el.className !== cls) el.className = cls;
       el.style.setProperty('--tilt', (a && a.from === i ? tilt.toFixed(2) : '0') + 'deg');
       el.tabIndex = level.cursor === i ? 0 : -1;
-      var label = vialLabel(tube, i);
+      var label = vialLabel(tube, i, layers[i]);
       if (el.getAttribute('aria-label') !== label) el.setAttribute('aria-label', label);
       var html = layersHtml(layers[i]);
       if (el._html !== html) { el._html = html; el.querySelector('.rs-stack').innerHTML = html; }
@@ -2025,6 +2174,7 @@ function rampReport(levels) {
     });
     screen = 'play';
     overlay = null;
+    memoryRestore(resume);
     if (!resume) hub.event('level-start', { mode: mode.kind, level: id, par: def.par, colors: level.colors });
     saveSession();
     render('vial-0');
@@ -2047,6 +2197,7 @@ function rampReport(levels) {
     });
     screen = 'play';
     overlay = null;
+    memoryRestore(useResume);
     if (!useResume) hub.event('level-start', { mode: 'endless', level: mode.stage, par: rack.par, colors: rack.colors });
     saveSession();
     render('vial-0');
@@ -2077,11 +2228,13 @@ function rampReport(levels) {
     });
   }
 
-  function openDailyRack(progress) {
+  function openDailyRack(progress, assistedProgress) {
     stopTimers();
     mode = { kind: 'daily', date: daily.date };
     daily.active = true;
     setMuted(!daily.sound);
+    var ordinary = progress;
+    if (assistedProgress) progress = assistedProgress;
     level = newLevel({
       name: 'Daily Rack', subtitle: daily.date + ' UTC', initial: dailyRack.tubes,
       tubes: progress ? progress.tubes : Core.cloneTubes(dailyRack.tubes),
@@ -2089,6 +2242,12 @@ function rampReport(levels) {
       moves: progress ? progress.moves : 0, hints: progress ? progress.hints : 3,
       undo: progress ? progress.undo : [],
     });
+    if (!memoryRestore(progress) && assistedProgress) {
+      memory.attempt = null;
+      memory.enabled = false;
+      openDailyRack(ordinary);
+      return;
+    }
     if (progress && progress.won) {
       level.won = true;
       level.result = { stars: Core.starsFor(level.moves, level.par) };
@@ -2097,7 +2256,7 @@ function rampReport(levels) {
     screen = 'play';
     overlay = null;
     saveSession();
-    if (streakEnabled) saveDailyHistory();
+    if (streakEnabled && !assistedAttempt()) saveDailyHistory();
     render('vial-0');
     announce('Daily Rack for ' + daily.date + ' UTC. Par ' + level.par + '.');
     afterMoveChecks();
@@ -2120,7 +2279,11 @@ function rampReport(levels) {
       }
       if (typeof daily.sound !== 'boolean') daily.sound = save.sound;
       if (!Number.isInteger(daily.bestMoves) || daily.bestMoves <= 0 || daily.bestMoves > 99999) daily.bestMoves = null;
-      openDailyRack(Core.sanitizeDailyProgress(daily.progress, dailyRack.tubes));
+      var attempt = memory.attempt;
+      var separate = memoryEnabled && attempt && attempt.assisted === true && attempt.id === 'daily-' + date &&
+        Core.sanitizeDailyProgress(attempt.daily, dailyRack.tubes);
+      if (separate && separate.won) separate = null;
+      openDailyRack(Core.sanitizeDailyProgress(daily.progress, dailyRack.tubes), separate);
     } catch (error) {
       render('daily');
       announce('Daily Rack could not load. Try again.');
@@ -2169,6 +2332,10 @@ function rampReport(levels) {
   }
 
   function pour(mv) {
+    if (level.memory) {
+      level.memory.undo.push(level.memory.ids);
+      if (level.memory.undo.length > Core.MAX_UNDO) level.memory.undo.shift();
+    }
     level.undo.push(Core.cloneTubes(level.tubes));
     if (level.undo.length > Core.MAX_UNDO) level.undo.shift();
     level.selected = null;
@@ -2200,6 +2367,10 @@ function rampReport(levels) {
   }
   function finishPour(mv) {
     level.tubes = Core.applyPour(level.tubes, mv);
+    if (level.memory) {
+      level.memory.ids = Core.applyPour(level.memory.ids, mv);
+      seePigments();
+    }
     level.moves += 1;
     level.anim = null;
     var dst = level.tubes[mv.to];
@@ -2209,7 +2380,7 @@ function rampReport(levels) {
     saveSession();
     // The first move marks the day as played. Later uncleared moves cannot
     // improve on fewer moves, and a clear replaces this entry.
-    if (streakEnabled && mode.kind === 'daily' && level.moves === 1) saveDailyHistory();
+    if (streakEnabled && mode.kind === 'daily' && !assistedAttempt() && level.moves === 1) saveDailyHistory();
     updateBoard(0);
     announce(msg);
     afterMoveChecks();
@@ -2242,6 +2413,33 @@ function rampReport(levels) {
     level.status = null;
     stopTimers();
     var stars = Core.starsFor(level.moves, level.par);
+    if (assistedAttempt()) {
+      var assistKey = memoryId();
+      if (mode.kind !== 'endless') {
+        memory.best[assistKey] = Math.min(memory.best[assistKey] || Infinity, level.moves);
+        if (mode.kind === 'daily') {
+          var oldest = Object.keys(memory.best).filter(function (key) { return key.startsWith('daily-'); }).sort().slice(0, -60);
+          for (var key of oldest) delete memory.best[key];
+        }
+      }
+      level.result = { assisted: true, bestMoves: memory.best[assistKey] };
+      if (mode.kind === 'campaign') {
+        save.unlocked = Math.max(save.unlocked, Math.min(20, mode.id + 1));
+        if (mode.id === 20) save.assistedGate20 = true;
+        persist();
+        clearSession();
+      } else if (mode.kind === 'chapter2') {
+        if (mode.id < 25) chapter.unlocked = Math.max(chapter.unlocked || 21, mode.id + 1);
+        clearSession();
+      } else {
+        if (mode.kind === 'endless') mode.score = mode.stageBase;
+        saveSession();
+      }
+      sfx.win();
+      render();
+      announce('Assisted clear in ' + level.moves + ' moves.');
+      return;
+    }
     if (mode.kind === 'chapter2') {
       var chapterScore = Core.levelScore(level.moves, level.par, stars);
       var bestChapter = chapter.best[mode.id];
@@ -2283,6 +2481,7 @@ function rampReport(levels) {
       hub.event('level-complete', { mode: 'endless', level: mode.stage, moves: level.moves, stars: stars, par: level.par, levelScore: gain, score: mode.score });
       hub.score(mode.score);
     }
+    if (memoryEnabled && memory.attempt) storeMemory([]);
     sfx.win();
     render();
     announce('Sealed in ' + level.moves + ' moves. ' + stars + ' of 3 seals.');
@@ -2291,6 +2490,10 @@ function rampReport(levels) {
   function undo() {
     if (!level || level.anim || level.won || !level.undo.length) return;
     level.tubes = level.undo.pop();
+    if (level.memory) {
+      level.memory.ids = level.memory.undo.pop();
+      seePigments();
+    }
     level.moves = Math.max(0, level.moves - 1);
     level.selected = null;
     level.hint = null;
@@ -2308,6 +2511,8 @@ function rampReport(levels) {
     level.tubes = Core.cloneTubes(level.initial);
     level.moves = 0;
     level.undo = [];
+    if (level.memory) memory.enabled = false;
+    memoryRestore(false);
     level.selected = null;
     level.hint = null;
     level.hints = 3;
@@ -2372,6 +2577,7 @@ function rampReport(levels) {
   function endRun() {
     if (mode.kind !== 'endless' || mode.ended) return;
     mode.ended = true;
+    if (assistedAttempt()) return;
     var stages = level && level.won ? mode.stage : mode.stage - 1;
     hub.event('run-end', { score: mode.score, stages: stages, best: save.endlessBest, durationMs: Date.now() - mode.startedAt });
     hub.gameOver(mode.score, Date.now() - mode.startedAt);
@@ -2380,6 +2586,10 @@ function rampReport(levels) {
   function leave() {
     stopTimers();
     if (mode.kind === 'daily') {
+      if (memoryEnabled) {
+        memory.attempt = null;
+        writeJSON(MEMORY_KEY, memory);
+      }
       daily.active = false;
       writeJSON(DAILY_KEY, daily);
       mode = { kind: 'campaign', id: 1 };
@@ -2415,6 +2625,7 @@ function rampReport(levels) {
     }
   }
   function replay() {
+    if (level && level.memory) memory.enabled = false;
     if (mode.kind === 'daily') openDailyRack(null);
     else if (mode.kind === 'endless') {
       mode.score = mode.stageBase;   // replaying a stage does not bank its score twice
@@ -2438,6 +2649,7 @@ function rampReport(levels) {
     switch (act) {
       case 'campaign': sfx.click(); screen = 'select'; overlay = null; render('gate-' + save.unlocked); announce('Gate list.'); break;
       case 'endless': sfx.click(); startEndless(true); break;
+      case 'memory': toggleMemory(); break;
       case 'daily': sfx.click(); void startDaily(false); break;
       case 'help': helpFromPause = overlay === 'pause'; overlay = 'help'; render(); break;
       case 'close-help': closeHelp(); break;

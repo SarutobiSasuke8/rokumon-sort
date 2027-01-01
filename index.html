@@ -358,6 +358,8 @@ html,body{margin:0;height:100%;background:#100e0c;color:#f3eadb}
 }
 .rs-card h3 { margin: 6px 0 0; font-size: 32px; font-weight: 500; }
 .rs-card p { color: #d9cbb8; font-size: 15px; line-height: 1.5; }
+.rs-archive-list { list-style: none; padding: 0; }
+.rs-archive-list button { width: 100%; }
 .rs-card .rs-daily-extra { -webkit-user-select: text; user-select: text; font-size: 14px; }
 .rs-card .rs-actions { margin-top: 14px; }
 .rs-rules { text-align: left; margin: 8px 0 0; padding: 0; list-style: none; }
@@ -1312,6 +1314,127 @@ function rampReport(levels) {
   }
   /* ---- end Daily Rack history ---- */
 
+  const { buildDailyArchive, recordDailyPractice } = (() => {
+    // Ported from Grok Build VPS result lingxi-gbv-20261231-01.
+    const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+    function parseDateId(id) {
+      if (typeof id !== 'string') return null;
+      const m = DATE_RE.exec(id);
+      if (!m) return null;
+      const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+      const dt = new Date(Date.UTC(y, mo - 1, d));
+      if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+      return dt;
+    }
+
+    function ymd(dt) {
+      return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+    }
+
+    function requireDateId(id) {
+      const dt = parseDateId(id);
+      if (!dt) throw new TypeError('invalid date');
+      return dt;
+    }
+
+    function requireInt(value, min, max) {
+      if (!Number.isInteger(value) || value < min || (max !== undefined && value > max)) throw new TypeError('invalid integer');
+    }
+
+    function requirePar(par) {
+      if (par !== null) requireInt(par, 1);
+    }
+
+    function requireEntry(entry, todayId, minMoves, allowToday, needCleared) {
+      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) throw new TypeError('invalid entry');
+      requireDateId(entry.dayId);
+      requireInt(entry.moves, minMoves);
+      requirePar(entry.par);
+      if (needCleared && typeof entry.cleared !== 'boolean') throw new TypeError('invalid cleared');
+      if (entry.dayId > todayId || (!allowToday && entry.dayId === todayId)) throw new RangeError('entry date out of range');
+    }
+
+    function requireCommon(todayId, days, practice) {
+      requireDateId(todayId);
+      requireInt(days, 1, 30);
+      if (!Array.isArray(practice)) throw new TypeError('invalid practice');
+      for (const entry of practice) requireEntry(entry, todayId, 1, false, false);
+    }
+
+    function windowIds(todayId, days) {
+      const start = requireDateId(todayId);
+      const ids = [];
+      for (let offset = 1; offset <= days; offset += 1) {
+        const dt = new Date(start.getTime());
+        dt.setUTCDate(dt.getUTCDate() - offset);
+        ids.push(ymd(dt));
+      }
+      return ids;
+    }
+
+    function clip(entry) {
+      return { dayId: entry.dayId, moves: entry.moves, par: entry.par };
+    }
+
+    function groupByDay(entries, allowed) {
+      const grouped = new Map();
+      for (const entry of entries) {
+        if (!allowed.has(entry.dayId)) continue;
+        const list = grouped.get(entry.dayId);
+        if (list) list.push(entry);
+        else grouped.set(entry.dayId, [entry]);
+      }
+      return grouped;
+    }
+
+    function onPar(entries) {
+      return entries.some((e) => e.par !== null && e.moves <= e.par);
+    }
+
+    function buildDailyArchive({ todayId, days, history, practice }) {
+      requireCommon(todayId, days, practice);
+      if (!Array.isArray(history)) throw new TypeError('invalid history');
+      for (const entry of history) requireEntry(entry, todayId, 0, true, true);
+      const ids = windowIds(todayId, days);
+      const allowed = new Set(ids);
+      const hist = groupByDay(history, allowed);
+      const prac = groupByDay(practice, allowed);
+      return ids.map((dayId) => {
+        const dayHist = hist.get(dayId) || [];
+        const dayPrac = prac.get(dayId) || [];
+        const cleared = dayHist.filter((e) => e.cleared === true);
+        const status = cleared.length ? 'cleared' : dayHist.length ? 'attempted' : 'missed';
+        return {
+          dayId,
+          status,
+          bestOfficialMoves: cleared.length ? Math.min(...cleared.map((e) => e.moves)) : null,
+          bestPracticeMoves: dayPrac.length ? Math.min(...dayPrac.map((e) => e.moves)) : null,
+          practiceOnly: status !== 'cleared' && dayPrac.length > 0,
+          onPar: onPar(cleared) || onPar(dayPrac),
+        };
+      });
+    }
+
+    function recordDailyPractice({ todayId, days, practice, result }) {
+      requireCommon(todayId, days, practice);
+      requireEntry(result, todayId, 1, false, false);
+      const ids = windowIds(todayId, days);
+      const allowed = new Set(ids);
+      if (!allowed.has(result.dayId)) throw new RangeError('result outside window');
+      const best = new Map();
+      for (const entry of practice) {
+        if (!allowed.has(entry.dayId)) continue;
+        const current = best.get(entry.dayId);
+        if (!current || entry.moves < current.moves) best.set(entry.dayId, clip(entry));
+      }
+      const existing = best.get(result.dayId);
+      if (!existing || result.moves < existing.moves) best.set(result.dayId, clip(result));
+      return [...ids].reverse().filter((id) => best.has(id)).map((id) => best.get(id));
+    }
+    return { buildDailyArchive, recordDailyPractice };
+  })();
+
   var GAME_ID = 'rokumon-sort';
   var GAME_VERSION = '1.1.0';
   var POUR_MS = 700;
@@ -1527,8 +1650,16 @@ function rampReport(levels) {
   // Both ship off: only ?daily=1&share=1 / ?daily=1&streak=1 turn them on.
   var shareEnabled = dailyEnabled && flags.get('share') === '1';
   var streakEnabled = dailyEnabled && flags.get('streak') === '1';
+  var archiveEnabled = dailyEnabled && flags.get('archive') === '1';
+  var PRACTICE_KEY = 'rokumon-sort:daily-practice:v1';
+  var storedPractice = archiveEnabled ? readJSON(PRACTICE_KEY) : null;
+  var practiceResults = Array.isArray(storedPractice) ? storedPractice.filter(function (row) {
+    return row && Core.isDailyDate(row.dayId) && row.dayId < Core.utcDate(Date.now()) &&
+      Number.isInteger(row.moves) && row.moves > 0 && (row.par === null || (Number.isInteger(row.par) && row.par > 0));
+  }) : [];
+  var practiceRack = null;
   var DAILY_KEY = 'rokumon-sort-daily-v1';
-  var dailyHistory = streakEnabled ? createDailyHistory(function () { return window.localStorage; }, function () { return Date.now(); }, true) : null;
+  var dailyHistory = (streakEnabled || archiveEnabled) ? createDailyHistory(function () { return window.localStorage; }, function () { return Date.now(); }, true) : null;
   var saveKey = Core.SAVE_KEY + (nightPourRamp ? '-ramp' : '');
   var sessionKey = Core.SESSION_KEY + (nightPourRamp ? '-ramp' : '');
   var save = Core.sanitizeSave(readJSON(saveKey));
@@ -1575,7 +1706,7 @@ function rampReport(levels) {
   /* ---------- in-progress session (so a reload resumes the rack) ---------- */
 
   function saveSession() {
-    if (!level || screen !== 'play') return;
+    if (!level || screen !== 'play' || mode.practice) return;
     var undo = level.undo.slice(-Core.SAVED_UNDO);
     if (mode.kind === 'daily') {
       daily.progress = { tubes: level.tubes, moves: level.moves, hints: level.hints, undo: undo, won: level.won };
@@ -1612,14 +1743,36 @@ function rampReport(levels) {
       '<button class="rs-btn" data-act="endless" data-fk="endless">Night Pour</button>' +
       (dailyEnabled ? '<button class="rs-btn" data-act="daily" data-fk="daily"' +
         (preparingDaily ? ' disabled>Preparing Daily Rack…' : '>Daily Rack') + '</button>' : '') +
+      (archiveEnabled ? '<button class="rs-btn ghost" data-act="archive" data-fk="archive">Past racks</button>' : '') +
       '<button class="rs-btn ghost" data-act="help" data-fk="help">How to pour</button>' +
       soundButton('sound') +
       '</div>' +
       '<div class="rs-meta"><span>' + Core.totalStars(save) + ' / 60 seals</span><span>Best run ' + save.endlessBest + '</span></div>' +
       '</div></section>';
   }
+  function archiveRows() {
+    var history = dailyHistory.read();
+    var current = currentDailyHistoryEntry();
+    if (current) history = dailyHistory.include(history, current);
+    return buildDailyArchive({ todayId: Core.utcDate(Date.now()), days: 7, history: history, practice: practiceResults });
+  }
+
+  function archiveHtml() {
+    var rows = archiveRows().map(function (row, i) {
+      return '<li><button class="rs-btn" data-act="practice" data-i="' + row.dayId +
+        '" data-fk="past-' + i + '"' + (preparingDaily ? ' disabled' : '') + '>' + row.dayId + ' · ' + row.status +
+        ' · official ' + (row.bestOfficialMoves ?? '—') + ' · practice ' + (row.bestPracticeMoves ?? '—') +
+        (row.onPar ? ' · on par' : '') + '</button></li>';
+    }).join('');
+    return '<section class="rs-screen"><div class="rs-select">' +
+      '<div class="rs-head"><button class="rs-iconbtn" data-act="menu" data-fk="menu" aria-label="Back to title">' +
+      ICONS.back + '</button><h2 class="rs-display">Past racks</h2></div>' +
+      '<p class="rs-sub">The last 7 UTC days. Practice has separate results.</p>' +
+      '<ul class="rs-actions rs-archive-list">' + rows + '</ul></div></section>';
+  }
+
   function soundButton(fk) {
-    var sound = mode.kind === 'daily' ? daily.sound : save.sound;
+    var sound = mode.practice ? mode.sound : mode.kind === 'daily' ? daily.sound : save.sound;
     return '<button class="rs-btn ghost" data-act="sound" data-fk="' + fk + '" aria-pressed="' + (sound ? 'true' : 'false') + '">' +
       (sound ? 'Sound on' : 'Sound off') + '</button>';
   }
@@ -1675,7 +1828,7 @@ function rampReport(levels) {
       '<button class="rs-btn" data-act="restart" data-fk="p-restart">' + (mode.kind === 'daily' ? 'Restart rack' : endless ? 'Restart stage' : 'Restart gate') + '</button>' +
       '<button class="rs-btn ghost" data-act="help" data-fk="p-help">How to pour</button>' +
       soundButton('p-sound') +
-      '<button class="rs-btn ghost" data-act="quit" data-fk="quit">' + (mode.kind === 'daily' ? 'Back to title' : endless ? 'End run' : 'Leave gate') + '</button>' +
+      '<button class="rs-btn ghost" data-act="quit" data-fk="quit">' + (mode.practice ? 'Back to past racks' : mode.kind === 'daily' ? 'Back to title' : endless ? 'End run' : 'Leave gate') + '</button>' +
       '</div></div></div>';
   }
   function currentDailyHistoryEntry() {
@@ -1729,6 +1882,13 @@ function rampReport(levels) {
 
   function winHtml() {
     var r = level.result;
+    if (mode.practice) {
+      return '<div class="rs-modal" role="dialog" aria-modal="true" aria-labelledby="rs-win-title"><div class="rs-card">' +
+        '<p class="rs-kicker">' + mode.date + ' UTC</p><h3 id="rs-win-title" class="rs-display">Practice rack sealed</h3>' +
+        '<p>' + level.moves + ' moves · par ' + level.par + '</p>' +
+        '<div class="rs-actions"><button class="rs-btn primary" data-act="replay" data-fk="replay">Pour again</button>' +
+        '<button class="rs-btn ghost" data-act="quit" data-fk="quit">Back to past racks</button></div></div></div>';
+    }
     if (mode.kind === 'daily') {
       return '<div class="rs-modal" role="dialog" aria-modal="true" aria-labelledby="rs-win-title"><div class="rs-card">' +
         '<p class="rs-kicker">' + mode.date + ' UTC</p><h3 id="rs-win-title" class="rs-display">Daily Rack sealed</h3>' +
@@ -1766,7 +1926,7 @@ function rampReport(levels) {
     var active = document.activeElement;
     var keep = focusKey || (active && active.getAttribute && active.getAttribute('data-fk'));
     var hadOverlay = !!overlayEl.firstChild;
-    viewEl.innerHTML = screen === 'menu' ? menuHtml() : screen === 'select' ? selectHtml() : playHtml();
+    viewEl.innerHTML = screen === 'menu' ? menuHtml() : screen === 'archive' ? archiveHtml() : screen === 'select' ? selectHtml() : playHtml();
     overlayEl.innerHTML = overlayHtml();
     var hasOverlay = !!overlayEl.firstChild;
     if (hasOverlay) viewEl.setAttribute('inert', ''); else viewEl.removeAttribute('inert');
@@ -2042,6 +2202,38 @@ function rampReport(levels) {
     afterMoveChecks();
   }
 
+  function openPractice(date, sound) {
+    stopTimers();
+    mode = { kind: 'daily', practice: true, date: date, sound: sound };
+    setMuted(!sound);
+    level = newLevel({
+      name: 'Daily Rack practice', subtitle: date + ' UTC', initial: practiceRack.tubes,
+      tubes: Core.cloneTubes(practiceRack.tubes), par: practiceRack.par,
+      reveal: practiceRack.reveal, colors: practiceRack.colors
+    });
+    screen = 'play';
+    overlay = null;
+    render('vial-0');
+    announce('Practice rack for ' + date + ' UTC. Par ' + level.par + '.');
+    afterMoveChecks();
+  }
+
+  async function startPractice(date) {
+    if (!archiveEnabled || screen !== 'archive' || !archiveRows().some(function (row) { return row.dayId === date; })) return;
+    preparingDaily = true;
+    render();
+    try {
+      practiceRack = await prepareDailyRack(date);
+      openPractice(date, save.sound);
+    } catch (error) {
+      announce('Practice rack could not load. Try again.');
+      console.error(error);
+    } finally {
+      preparingDaily = false;
+      if (screen === 'archive') render('menu');
+    }
+  }
+
   async function startDaily(resuming) {
     if (!dailyEnabled || preparingDaily) return;
     var today = Core.utcDate(Date.now());
@@ -2148,7 +2340,7 @@ function rampReport(levels) {
     saveSession();
     // The first move marks the day as played. Later uncleared moves cannot
     // improve on fewer moves, and a clear replaces this entry.
-    if (streakEnabled && mode.kind === 'daily' && level.moves === 1) saveDailyHistory();
+    if (streakEnabled && mode.kind === 'daily' && !mode.practice && level.moves === 1) saveDailyHistory();
     updateBoard(0);
     announce(msg);
     afterMoveChecks();
@@ -2198,6 +2390,16 @@ function rampReport(levels) {
         hub.event('campaign-complete', { score: total, stars: Core.totalStars(save) });
         hub.gameOver(total);
       }
+    } else if (mode.practice) {
+      var today = Core.utcDate(Date.now());
+      if (archiveRows().some(function (row) { return row.dayId === mode.date; })) {
+        practiceResults = recordDailyPractice({
+          todayId: today, days: 7, practice: practiceResults,
+          result: { dayId: mode.date, moves: level.moves, par: level.par }
+        });
+        writeJSON(PRACTICE_KEY, practiceResults);
+      }
+      level.result = { stars: stars };
     } else if (mode.kind === 'daily') {
       if (daily.bestMoves === null || level.moves < daily.bestMoves) daily.bestMoves = level.moves;
       level.result = { stars: stars };
@@ -2282,6 +2484,14 @@ function rampReport(levels) {
   }
 
   function toggleSound() {
+    if (mode.practice) {
+      mode.sound = !mode.sound;
+      setMuted(!mode.sound);
+      if (mode.sound) { unlockAudio(); sfx.click(); }
+      render();
+      announce(mode.sound ? 'Sound on.' : 'Sound off.');
+      return;
+    }
     if (mode.kind === 'daily') {
       daily.sound = !daily.sound;
       setMuted(!daily.sound);
@@ -2309,6 +2519,16 @@ function rampReport(levels) {
 
   function leave() {
     stopTimers();
+    if (mode.practice) {
+      mode = { kind: 'campaign', id: 1 };
+      setMuted(!save.sound);
+      screen = 'archive';
+      overlay = null;
+      level = null;
+      render('past-0');
+      announce('Past racks.');
+      return;
+    }
     if (mode.kind === 'daily') {
       daily.active = false;
       writeJSON(DAILY_KEY, daily);
@@ -2344,7 +2564,8 @@ function rampReport(levels) {
     }
   }
   function replay() {
-    if (mode.kind === 'daily') openDailyRack(null);
+    if (mode.practice) openPractice(mode.date, mode.sound);
+    else if (mode.kind === 'daily') openDailyRack(null);
     else if (mode.kind === 'endless') {
       mode.score = mode.stageBase;   // replaying a stage does not bank its score twice
       startEndless(false);
@@ -2367,6 +2588,8 @@ function rampReport(levels) {
     switch (act) {
       case 'campaign': sfx.click(); screen = 'select'; overlay = null; render('gate-' + save.unlocked); announce('Gate list.'); break;
       case 'endless': sfx.click(); startEndless(true); break;
+      case 'archive': screen = 'archive'; overlay = null; render('past-0'); announce('Past racks.'); break;
+      case 'practice': void startPractice(el.getAttribute('data-i')); break;
       case 'daily': sfx.click(); void startDaily(false); break;
       case 'help': helpFromPause = overlay === 'pause'; overlay = 'help'; render(); break;
       case 'close-help': closeHelp(); break;
@@ -2416,6 +2639,7 @@ function rampReport(levels) {
       else if (overlay === 'pause') { overlay = null; render(); }
       else if (screen === 'play' && level && level.selected != null) { level.selected = null; updateBoard(0); announce('Selection cleared.'); }
       else if (screen === 'play') openPause();
+      else if (screen === 'archive') { screen = 'menu'; render('archive'); }
       else if (screen === 'select') { screen = 'menu'; render('campaign'); }
       return;
     }
@@ -2460,7 +2684,7 @@ function rampReport(levels) {
     if (!actx) return;
     try {
       if (document.visibilityState === 'hidden') actx.suspend();
-      else if (mode.kind === 'daily' ? daily.sound : save.sound) actx.resume();
+      else if (mode.practice ? mode.sound : mode.kind === 'daily' ? daily.sound : save.sound) actx.resume();
     } catch (err) { /* ignore */ }
   });
 
